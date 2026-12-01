@@ -230,6 +230,33 @@ device from the start, the client's own dials to other Psiphon servers leaked in
 another source address, and 7 of 8 new tunnels carried nothing back; with only traffic from
 the tun address routed in, 8 of 8 worked.
 
+**Sharing the tunnel.** All SSH channels of a tunnel write to its one connection under a
+single lock, packet by packet, with no queue and no fairness between them
+(`handshakeTransport.writePacket` in Psiphon's SSH fork). Every SOCKS5 connection is a
+channel of its own; the packet path is one channel for everything sent into the tun device.
+So while many SOCKS5 connections are busy in the same tunnel, the whole packet path gets
+about the share of one of them. Measured on 2026-12-01 on one tunnel, 40 s per step:
+parallel downloads through its SOCKS5, `generate_204` through the packet path every second,
+and 4 MB through the packet path once a step.
+
+| Through the SOCKS5 | Tunnel in total | Packet path, 4 MB | Packet path, `generate_204` |
+|---|---|---|---|
+| nothing | — | 21.5 MB/s | 0.04 s |
+| 4 downloads | 10.5 MB/s | 25.6 MB/s | 0.04 s, at most 0.13 s |
+| 300 downloads | 22.4 MB/s | 158 KB/s | 0.59 s, at most 1.11 s |
+| 300 downloads, each read at 20 KB/s | 2.3 MB/s | failed | no answer within 5 s, every probe; the SOCKS5 likewise — cause not established |
+
+Under real traffic it went further. On tunnels carrying 150–370 SOCKS5 connections, mostly
+video, the packet path of the same tunnel moved 16–21 KB/s while the tunnel moved
+5.6–6.4 MB/s, and new connections through it stopped completing. The server holds packets
+for the packet path in a 512 KB queue and drops what does not fit, without a counter; at
+that rate a packet waits about 30 s, so replies to new connections (SYN-ACKs) arrived more
+than 30 s late, after the host had given up on them, and the repeated attempts kept the
+queue full. On one tunnel this set in within 8 minutes of normal work, with no change of
+server. With 0–72 SOCKS5 connections in the tunnel the packet path worked in every probe;
+with 145–373 it failed on some tunnels and not on others. In an instance whose SOCKS5
+carries only the watchdog's probes, the packet path has the tunnel to itself.
+
 ### Where the proxies listen
 
 The container runs on the host's network, so the client listens on the host itself — on
