@@ -3,15 +3,19 @@
 #
 #   bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh)
 #
-# The tunnel runs as a container; its SOCKS5 is published on a host-private address
-# and handed to xray through a four-line outbound. systemd owns the lifecycle, and a
-# watchdog rotates the tunnel when the exit stops being usable.
+# The tunnel runs as a container on the host's network. One tunnel serves two paths to
+# xray: a SOCKS5 on a host-private address, and a packet path — a tun device xray sends
+# into by binding a connection to the device's address. Both leave from the same exit.
+# Psiphon's servers close a SOCKS connection after 30 s without a byte; the packet path
+# has no such cut. systemd owns the lifecycle, and a watchdog rotates the tunnel when
+# the exit stops being usable.
 #
 # Installs, for the first instance (--instance N adds -N to every name below: each
 # instance is a separate tunnel with its own files, units and CLI):
 #   /etc/default/vps-psiphon                    parameters
-#   /usr/local/sbin/vps-psiphon-run             container launcher (systemd ExecStart)
-#   /usr/local/sbin/vps-psiphon-prestart        clears an orphaned docker-proxy (ExecStartPre)
+#   /usr/local/sbin/vps-psiphon-run             container launcher (systemd ExecStart);
+#                                               brings up the tun device vps-psiphon,
+#                                               10.9.N.2, and the rule that routes it
 #   /usr/local/sbin/vps-psiphon-watchdog        liveness + burned-exit detector
 #   /usr/local/sbin/vps-psiphon-gemini-check    asks Gemini itself whether it serves the exit
 #   /usr/local/sbin/vps-psiphon-advance-region  walks REGION_POOL on each rotation
@@ -23,10 +27,11 @@
 #   /var/lib/vps-psiphon-watchdog.state         watchdog counters
 #   /var/lib/vps-psiphon-watchdog.seen          the last tunnel the watchdog logged
 #
-# `vps-psiphon uninstall` removes all of those, the container, the image and itself.
+# `vps-psiphon uninstall` removes all of those, the tun device and its rule, the
+# container, the image and itself.
 set -euo pipefail
 
-VERSION=1.3
+VERSION=1.4
 IMAGE="${IMAGE:-swarupsengupta2007/psiphon:latest}"
 INSTANCE=1
 # Chosen after preflight: the default address exists only once docker is running.
@@ -71,8 +76,8 @@ psiphon_install.sh $VERSION [options]
   --http-port N        HTTP proxy port, default 8080. Nothing here consumes it,
                        so a taken default moves to the next free port; a port
                        you name explicitly is refused instead.
-  --no-http            do not publish the HTTP proxy. Remembered across reinstalls
-  --http               publish it after all — undoes a stored --no-http
+  --no-http            do not run the HTTP proxy. Remembered across reinstalls
+  --http               run it after all — undoes a stored --no-http
   --deny-regions 'CC…' countries the exit must never be in, space or comma
                        separated. Default: RU BY IR SY CU KP CN VE. Checked in
                        every mode, before anything else. Empty disables it.
@@ -93,15 +98,15 @@ psiphon_install.sh $VERSION [options]
                        through this tunnel while www.google.com does not — there
                        that captcha cannot be solved. Remembered across reinstalls
   --no-impersonate     turn it off again and remove curl-impersonate
-  --bind ADDR         host address to publish the SOCKS5 on. Default: the
-                       docker0 gateway (usually 172.17.0.1), where the kernel
-                       DNATs the traffic. On loopback it cannot, and docker-proxy
-                       copies every byte in userspace instead — 0.10 of a core
-                       sustained on a busy node. Any address is accepted, a
+  --bind ADDR          host address the SOCKS5 and HTTP proxies listen on. Default:
+                       the docker0 gateway (usually 172.17.0.1), which both the
+                       host and containers on the default bridge reach. It must be
+                       the first IPv4 address of its interface: Psiphon listens on
+                       an interface's first address. Any address is accepted, a
                        public one included; its access control is then yours.
-  --bind-loopback      publish on 127.0.0.1 instead: narrower (containers on the
-                       default bridge cannot reach it), at the price of that
-                       userspace copy. Neither default is reachable from outside.
+  --bind-loopback      listen on 127.0.0.1 instead: narrower — containers on the
+                       default bridge cannot reach it. Neither default is
+                       reachable from outside.
   --image REF          container image, default swarupsengupta2007/psiphon:latest
   --no-watchdog        skip the watchdog
 U
@@ -160,6 +165,16 @@ ENVF="/etc/default/$P"
 SOCKS_PORT="${SOCKS_PORT:-$((1079 + INSTANCE))}"
 HTTP_PORT="${HTTP_PORT:-$((8079 + INSTANCE))}"
 if [ "$INSTANCE" = 1 ]; then OUT_TAG=psiphon-out; else OUT_TAG="psiphon-out-$INSTANCE"; fi
+# The packet path: a tun device named after the instance, an address on it, and a rule
+# that sends whatever leaves from that address into it — xray binds its outbound there.
+# Nothing else is routed into the device: Psiphon's server takes the client's address
+# from the first packet of a session and sends every reply there, so one packet with
+# another source address arriving first (the client's own dials, once a default route
+# pointed into the device in a test) killed the path for the whole session.
+TUN_DEV="$P"
+TUN_ADDR="10.9.$INSTANCE.2"
+TUN_TABLE=$((5100 + INSTANCE))
+if [ "$INSTANCE" = 1 ]; then TUN_TAG=psiphon-tun; else TUN_TAG="psiphon-tun-$INSTANCE"; fi
 
 # Writes stdin to $1 with @P@ replaced by the prefix. The scripts below stay in quoted
 # heredocs — nothing in them expands at install time — and only the prefix is filled in.
@@ -170,13 +185,26 @@ put() { sed "s/@P@/$P/g" > "$1"; }
 command -v docker >/dev/null || die "docker is not installed"
 docker info >/dev/null 2>&1 || die "docker daemon is not running"
 command -v curl >/dev/null || die "curl is not installed"
+command -v ip >/dev/null || die "ip (iproute2) is not installed"
+[ -c /dev/net/tun ] || modprobe tun 2>/dev/null || true
+[ -c /dev/net/tun ] || die "/dev/net/tun is missing: the packet path needs a tun device"
+# The client runs unprivileged and binds its own dials to the public interface; an
+# unprivileged SO_BINDTODEVICE needs Linux 5.7.
+KV="$(uname -r)"; KMAJ="${KV%%.*}"; KMIN="${KV#*.}"; KMIN="${KMIN%%[!0-9]*}"
+if [ "${KMAJ:-0}" -lt 5 ] || { [ "${KMAJ:-0}" = 5 ] && [ "${KMIN:-0}" -lt 7 ]; }; then
+  die "kernel $KV: Linux 5.7 or newer is needed — the client, running unprivileged, binds its dials to the public interface"
+fi
+# The packet path's address must be free on this host, or the rule routes someone else's
+# traffic into the tunnel.
+TUN_CLASH="$(ip -o -4 addr show 2>/dev/null \
+             | awk -v a="10.9.$INSTANCE." -v d="$TUN_DEV" 'index($4, a) == 1 && $2 != d {print $2; exit}')"
+[ -z "$TUN_CLASH" ] || die "10.9.$INSTANCE.0/24 is already in use on $TUN_CLASH; the packet path of instance $INSTANCE needs $TUN_ADDR"
 
 # ------------------------------------------------------------- bind address --
-# Docker writes a DNAT rule per published port, but a loopback destination needs
-# route_localnet, which docker does not set — so on 127.0.0.1 that rule never fires and
-# docker-proxy carries everything in userspace. The docker0 gateway has no such cost.
-# Both lookups end in `|| true`: under `set -e` a missing `ip` would kill the install
-# before it reaches the fallback.
+# The container runs on the host's network, so the client itself listens on the host:
+# on the docker0 gateway by default, which the host and containers on the default bridge
+# both reach, or on 127.0.0.1. Nothing is published through docker. Both lookups end in
+# `|| true`: under `set -e` a failed one would kill the install before the fallback.
 docker_gateway() {
   local g=""
   g="$(ip -4 -o addr show docker0 2>/dev/null \
@@ -189,18 +217,26 @@ if [ -z "$BIND" ]; then
   BIND="$(docker_gateway)"
   [ -n "$BIND" ] || BIND=127.0.0.1   # no docker0: loopback still works
 fi
+# Psiphon takes an interface, not an address, and listens on its first IPv4 address; no
+# interface means 127.0.0.1. The launcher repeats this on every start.
+if [ "$BIND" != 127.0.0.1 ]; then
+  BIND_IF="$(ip -o -4 addr show 2>/dev/null | awk -v a="$BIND" '{split($4, x, "/"); if (x[1] == a) {print $2; exit}}' || true)"
+  [ -n "$BIND_IF" ] || die "no interface on this host has the address $BIND"
+  BIND_FIRST="$(ip -o -4 addr show dev "$BIND_IF" 2>/dev/null | awk '{split($4, x, "/"); print x[1]; exit}' || true)"
+  [ "$BIND_FIRST" = "$BIND" ] || die "$BIND is not the first IPv4 address of $BIND_IF ($BIND_FIRST is), and Psiphon listens on an interface's first address — choose --bind $BIND_FIRST or another interface"
+fi
 
 # --------------------------------------------------------- port arbitration --
-# Docker allocates host ports only when the container starts, so an unchecked
-# collision does not fail the install — the service loops on a bind error while the
-# run ends with exit 0. Both published ports are cleared up front.
+# The client binds its ports only when the container starts, so an unchecked collision
+# does not fail the install — the service loops on a bind error while the run ends with
+# exit 0. Both ports are cleared up front.
 #
 # Collision is the kernel's rule, not string equality: a listener on 0.0.0.0 blocks
 # every bind of that port, one on a specific address blocks only that address.
 #
 # Prints who holds $1 when a bind on $2 would collide; exit 0 = taken, 1 = free.
 port_conflict() {
-  local port="$1" bind="$2" line field addr label ct
+  local port="$1" bind="$2" line field addr label ct pid
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     addr=""
@@ -216,7 +252,13 @@ port_conflict() {
     label="$(printf '%s\n' "$line" \
              | sed -n 's/.*users:((\"\([^\"]*\)\",pid=\([0-9]\{1,\}\).*/\1 (pid \2)/p')"
     [ -n "$label" ] || label="an unidentified listener"
-    # docker-proxy holds every published port, so ask docker which container it is.
+    # Since 1.4 the client listens itself, on the host's network: a process of our own
+    # container is ours.
+    pid="$(printf '%s\n' "$line" | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2)"
+    if [ -n "$pid" ] && docker top "$NAME" -eo pid 2>/dev/null | tail -n +2 | tr -d ' ' | grep -qx "$pid"; then
+      label="container '$NAME'"
+    fi
+    # Before 1.4 docker-proxy held every published port, so ask docker which container it is.
     case "$label" in
       docker-proxy*)
         ct="$(docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null \
@@ -284,25 +326,31 @@ if [ "$PUBLISH_HTTP" = 1 ]; then
     fi
     ALT="$(free_port $((HTTP_PORT + 1)) "$BIND" || true)"
     if [ -n "$ALT" ]; then
-      say "HTTP proxy port $HTTP_PORT is taken by ${HTTP_HOLDER} — publishing it on $ALT instead"
+      say "HTTP proxy port $HTTP_PORT is taken by ${HTTP_HOLDER} — running it on $ALT instead"
       HTTP_PORT="$ALT"
     else
-      say "HTTP proxy port $HTTP_PORT is taken by ${HTTP_HOLDER} and no free port found — publishing SOCKS only"
+      say "HTTP proxy port $HTTP_PORT is taken by ${HTTP_HOLDER} and no free port found — running SOCKS only"
       PUBLISH_HTTP=0
     fi
   fi
 fi
 
-# 127.0.0.1 in the outbound means "this container" unless xray runs on host networking.
+# 127.0.0.1 in the outbound means "this container" unless xray runs on host networking,
+# and the packet path needs host networking outright: xray binds its connections to the
+# tun device's address, which exists only in the host's namespace.
 XRAY_CT="$(docker ps --format '{{.Names}}' | grep -iE 'remnanode|xray' | head -1 || true)"
-if [ -n "$XRAY_CT" ] && [ "$BIND" = "127.0.0.1" ]; then
+if [ -n "$XRAY_CT" ]; then
   NETMODE="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$XRAY_CT" 2>/dev/null || echo '?')"
   if [ "$NETMODE" != "host" ]; then
     echo
     echo "  !! container '$XRAY_CT' runs with NetworkMode=$NETMODE, not host."
-    echo "     127.0.0.1:$SOCKS_PORT will NOT be reachable from xray."
-    echo "     Drop --bind-loopback: the default gateway address is reachable"
-    echo "     from both, and needs no change to that container."
+    echo "     The packet path ($TUN_ADDR) will NOT work from it: that address exists"
+    echo "     only on the host. The SOCKS5 on the gateway address still will."
+    if [ "$BIND" = "127.0.0.1" ]; then
+      echo "     127.0.0.1:$SOCKS_PORT will NOT be reachable from xray either."
+      echo "     Drop --bind-loopback: the default gateway address is reachable"
+      echo "     from both, and needs no change to that container."
+    fi
     echo
   fi
 fi
@@ -320,8 +368,8 @@ if [ -z "$DEVICE_REGION" ]; then
   [ -n "$DEVICE_REGION" ] || DEVICE_REGION="US"
 fi
 
-if [ "$PUBLISH_HTTP" = 1 ]; then HTTP_DESC="$BIND:$HTTP_PORT"; else HTTP_DESC="not published"; fi
-say "vps-psiphon $VERSION  image=$IMAGE  egress=${EGRESS_REGION:-auto}  device=$DEVICE_REGION  socks=$BIND:$SOCKS_PORT  http=$HTTP_DESC"
+if [ "$PUBLISH_HTTP" = 1 ]; then HTTP_DESC="$BIND:$HTTP_PORT"; else HTTP_DESC="off"; fi
+say "vps-psiphon $VERSION  image=$IMAGE  egress=${EGRESS_REGION:-auto}  device=$DEVICE_REGION  socks=$BIND:$SOCKS_PORT  http=$HTTP_DESC  packet=$TUN_DEV $TUN_ADDR"
 
 # --------------------------------------------------------- curl-impersonate --
 # With --impersonate the Gemini check fetches its page with a browser's TLS handshake.
@@ -483,7 +531,7 @@ BIND_CHANGED=0
 if [ -n "$OLD_BIND" ] && [ "$OLD_BIND" != "$BIND" ]; then
   BIND_CHANGED=1
   echo
-  printf '\033[1;33m  !! published address changes: %s -> %s\033[0m\n' "$OLD_BIND" "$BIND"
+  printf '\033[1;33m  !! listening address changes: %s -> %s\033[0m\n' "$OLD_BIND" "$BIND"
   echo "     xray still dials $OLD_BIND, and will carry nothing until you change it."
   echo "     Update the outbound printed at the end of this run."
   echo "     To stay where you are instead: re-run with --bind $OLD_BIND"
@@ -506,6 +554,11 @@ PUBLISH_HTTP=$PUBLISH_HTTP
 EGRESS_REGION=$EGRESS_REGION
 DEVICE_REGION=$DEVICE_REGION
 CONF_DIR=$CONF_DIR
+# The packet path: the tun device, its address — the one xray's outbound binds to — and
+# the routing table its rule points at. Derived from the instance number.
+TUN_DEV=$TUN_DEV
+TUN_ADDR=$TUN_ADDR
+TUN_TABLE=$TUN_TABLE
 # FAIL_THRESHOLD slow checks in a row rotate a slow tunnel; a dead or stalled tunnel,
 # a country failure and a Gemini refusal rotate at once. In a row, not within a window:
 # at the floor a degraded tunnel fails every check, while a passing check between two
@@ -555,6 +608,10 @@ IMPERSONATE=$IMPERSONATE
 EOF
 chmod 600 "$ENVF"
 
+# Before 1.4 a docker-proxy could outlive the container and hold a published port, and a
+# pre-start sweeper cleared it. Nothing is published now; the sweeper goes.
+rm -f "/usr/local/sbin/$P-prestart"
+
 say "pulling image"
 docker pull -q "$IMAGE" >/dev/null
 docker image inspect -f '{{index .RepoDigests 0}}' "$IMAGE" 2>/dev/null \
@@ -568,27 +625,47 @@ set -euo pipefail
 . /etc/default/@P@
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 
+# The packet path. The device is persistent and owned by the client's user, so the client
+# opens it unprivileged and it outlives a restart: a rotation changes the tunnel behind
+# it, not the address xray binds to. Only traffic leaving from that address is routed
+# into it — never a default route, see TUN_DEV in the installer. Idempotent: after a
+# reboot it is built again, on every other start it is already there.
+ip link show "$TUN_DEV" >/dev/null 2>&1 || ip tuntap add dev "$TUN_DEV" mode tun user 1000 group 1000
+ip addr replace "$TUN_ADDR/30" dev "$TUN_DEV"
+ip link set "$TUN_DEV" up
+ip rule show pref "$TUN_TABLE" | grep -q . || ip rule add from "$TUN_ADDR" lookup "$TUN_TABLE" pref "$TUN_TABLE"
+ip route replace default dev "$TUN_DEV" table "$TUN_TABLE"
+# The client's own dials leave through the public interface, bound to it.
+WAN="$(ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+[ -n "$WAN" ] || { echo "@P@-run: no default IPv4 route, so no public interface to bind the client's dials to" >&2; exit 1; }
+# Psiphon listens on an interface's first IPv4 address; no interface means 127.0.0.1.
+LISTEN=""
+if [ "$BIND" != 127.0.0.1 ]; then
+  LISTEN="$(ip -o -4 addr show 2>/dev/null | awk -v a="$BIND" '{split($4, x, "/"); if (x[1] == a) {print $2; exit}}')"
+  first="$(ip -o -4 addr show dev "${LISTEN:-none}" 2>/dev/null | awk '{split($4, x, "/"); print x[1]; exit}')"
+  if [ -z "$LISTEN" ] || [ "$first" != "$BIND" ]; then
+    echo "@P@-run: $BIND is not the first IPv4 address of any interface; refusing to start" >&2
+    exit 1
+  fi
+fi
+
 # Psiphon's window per connection, in 32 KB blocks. Its default, 4 (128 KB), caps one
 # connection at about a window per round trip — ~20 Mbit/s over a 30 ms tunnel, however
 # idle the tunnel is. 32 (1 MB) measured 5-14x faster per connection with no added wait
 # for a small request behind eight downloads; 64 and 128 began to delay it.
 WINDOW=32
 cfg="${CONF_DIR}/psiphon.config"
-# The image writes psiphon.config only when it is absent, from its template plus the
-# ports and regions. Seeded here from the same template, so the first tunnel after an
-# install or `region` carries the window too; the regions are written below, on every
-# start. If the template cannot be read, the image seeds the file as before and the
-# window and the regions apply from the next start.
+# Seeded from the image's own template when absent — after an install, a rotation or
+# `region`; everything this launcher owns is written below, on every start. The client
+# is started directly, not through the image's start script, so without a config there
+# is nothing to start.
 if [ ! -f "$cfg" ] &&
    docker run --rm --entrypoint cat "$IMAGE" /etc/psiphon/psiphon.config > "$cfg.new" 2>/dev/null &&
    [ -s "$cfg.new" ]; then
-  sed -i -E \
-    -e "s/\"LocalHttpProxyPort\"[[:space:]]*:[[:space:]]*[0-9]+/\"LocalHttpProxyPort\": ${HTTP_PORT}/" \
-    -e "s/\"LocalSocksProxyPort\"[[:space:]]*:[[:space:]]*[0-9]+/\"LocalSocksProxyPort\": ${SOCKS_PORT}/" \
-    "$cfg.new"
   mv "$cfg.new" "$cfg"
 fi
 rm -f "$cfg.new"
+[ -f "$cfg" ] || { echo "@P@-run: could not read the config template from $IMAGE" >&2; exit 1; }
 # A numeric top-level key: replaced where present, inserted after the opening brace if not.
 setkey() {
   if grep -q "\"$1\"" "$cfg"; then
@@ -604,6 +681,14 @@ setline() {
   sed -i "0,/{/s/{/{\n \"$1\": $2,/" "$cfg"
 }
 if [ -f "$cfg" ]; then
+  # The ports, on every start: a reinstall that moves one applies it without clearing the
+  # server list.
+  setkey LocalSocksProxyPort "$SOCKS_PORT"
+  setkey LocalHttpProxyPort "$HTTP_PORT"
+  setline DisableLocalHTTPProxy "$([ "${PUBLISH_HTTP:-1}" = 1 ] && echo false || echo true)"
+  # Where the proxies listen. The image's template says "any", and on the host's network
+  # that is an open proxy on every address the host has.
+  setline ListenInterface "\"$LISTEN\""
   setkey SSHChannelWindowSize "$WINDOW"
   # How many tunnels the client keeps at once; written every start, so a changed
   # TUNNEL_POOL_SIZE applies from the next restart without clearing the server list.
@@ -630,88 +715,25 @@ if [ -f "$cfg" ]; then
   # client's own store instead.
 fi
 
-# The BIND prefix is load-bearing: psiphon listens on 0.0.0.0 inside the container,
-# so publishing without it exposes an OPEN SOCKS5 PROXY to the internet.
-PUB=( -p "${BIND}:${SOCKS_PORT}:${SOCKS_PORT}" )
-[ "${PUBLISH_HTTP:-1}" = 1 ] && PUB+=( -p "${BIND}:${HTTP_PORT}:${HTTP_PORT}" )
+# Load-bearing: one ListenInterface, ours. A second one left behind, or "any", would
+# open the proxies to the internet, so the client does not start unless the file says
+# exactly what this launcher wrote.
+if [ "$(grep -c '"ListenInterface"' "$cfg")" != 1 ] || ! grep -q "^ *\"ListenInterface\": \"$LISTEN\",\$" "$cfg"; then
+  echo "@P@-run: psiphon.config does not carry ListenInterface \"$LISTEN\" alone; refusing to start" >&2
+  exit 1
+fi
+chown -R 1000:1000 "$CONF_DIR"
+
+# On the host's network, unprivileged. The health check watches the SOCKS port, the one
+# xray dials; the image's own watches the HTTP port, which may be off.
 exec docker run --rm --name "$NAME" \
-  "${PUB[@]}" \
-  -e PUID=1000 -e PGID=1000 \
-  -e SOCKS_PORT="$SOCKS_PORT" -e HTTP_PORT="$HTTP_PORT" \
-  -e DEVICE_REGION="$DEVICE_REGION" -e EGRESS_REGION="$EGRESS_REGION" \
+  --network host --device /dev/net/tun --user 1000:1000 \
+  --health-cmd "netstat -ltn | grep -q ':${SOCKS_PORT} '" \
   -v "${CONF_DIR}:/config" \
-  "$IMAGE"
+  --entrypoint psiphon "$IMAGE" \
+  -config /config/psiphon.config -tunDevice "$TUN_DEV" -tunBindInterface "$WAN"
 RUN
 chmod 755 "/usr/local/sbin/$P-run"
-
-# ---- orphaned-proxy sweeper -------------------------------------------------
-put "/usr/local/sbin/$P-prestart" <<'PRE'
-#!/usr/bin/env bash
-# Clear a docker-proxy left behind by a container that died uncleanly.
-#
-# The container runs with --rm, so a bad death removes the container while
-# docker-proxy can outlive it, still holding the published port. `docker run` then
-# fails with exit code 125 ("address already in use") and Restart=always retries
-# into the same wall indefinitely. Seen in production: a node lost its tunnel at
-# 07:27 and was still looping three hours later while every external check kept
-# reporting the node healthy — the port was held, so nothing ever started, and the
-# watchdog's own rotations kept restarting a service that could not come up.
-#
-# Deliberately narrow. Only a docker-proxy is removed, and only when its cmdline
-# carries exactly our -host-ip/-host-port AND no running container publishes that
-# address. Anything else holding the port belongs to somebody else: killing it
-# silently would be a worse failure than letting docker fail loudly, so this leaves
-# it alone and says why.
-#
-# Ports come from the env file. Arguments override them, which is what makes both
-# interesting paths testable without touching a live tunnel.
-set -uo pipefail
-. /etc/default/@P@
-BIND="${BIND:-127.0.0.1}"
-
-log() { printf '@P@-prestart: %s\n' "$*"; }
-
-free_port() {
-  local port="$1" line pid cmd
-  line="$(ss -tlnpH 2>/dev/null | awk -v a="${BIND}:${port}" '$4 == a {print; exit}')"
-  [ -z "$line" ] && return 0                      # free: the ordinary case
-
-  pid="$(printf '%s' "$line" | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2)"
-  [ -z "$pid" ] && { log "${BIND}:${port} is taken but its owner is not visible - leaving it"; return 0; }
-
-  cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)"
-  case "$cmd" in
-    *docker-proxy*"-host-ip ${BIND} "*"-host-port ${port} "*) ;;
-    *) log "${BIND}:${port} is held by an unrelated process (pid $pid) - leaving it"; return 0 ;;
-  esac
-
-  # A live container publishing this address means the proxy is not an orphan.
-  if docker ps --format '{{.Ports}}' 2>/dev/null | grep -qF "${BIND}:${port}->"; then
-    log "${BIND}:${port} belongs to a running container - leaving it"
-    return 0
-  fi
-
-  log "clearing orphaned docker-proxy on ${BIND}:${port} (pid $pid)"
-  kill "$pid" 2>/dev/null
-  for _ in 1 2 3 4 5; do
-    sleep 1
-    ss -tlnpH 2>/dev/null | awk -v a="${BIND}:${port}" '$4 == a {found=1} END{exit !found}' || return 0
-  done
-  log "port not released on SIGTERM, escalating to SIGKILL"
-  kill -9 "$pid" 2>/dev/null
-  sleep 1
-  return 0
-}
-
-if [ "$#" -gt 0 ]; then
-  for p in "$@"; do free_port "$p"; done
-else
-  free_port "${SOCKS_PORT:-1080}"
-  [ "${PUBLISH_HTTP:-1}" = 1 ] && free_port "${HTTP_PORT:-8080}"
-fi
-exit 0
-PRE
-chmod 755 "/usr/local/sbin/$P-prestart"
 
 # ---- region pool ------------------------------------------------------------
 put "/usr/local/sbin/$P-advance-region" <<'ADV'
@@ -751,7 +773,10 @@ put "/usr/local/sbin/$P-gemini-check" <<'GEM'
 #   exit 3  CAPTCHA       with IMPERSONATE=1 only: Google sends a browser on this exit to
 #                         its captcha on www.google.com/sorry
 # Logged out: the page is fetched for its session fields and cookies, then one message
-# is sent and held open until Gemini answers (two minutes at most).
+# is sent and its answer awaited (two minutes at most). Both go by the packet path: it
+# leaves from the same exit as the SOCKS5, so Gemini judges the same address, and there
+# a silent connection is not cut, while through the SOCKS5 Psiphon's servers close it
+# after 30 s without a byte, and Gemini can take a minute or more to answer.
 #
 # With IMPERSONATE=1 the page is fetched by curl-impersonate as the newest Chrome it
 # knows. Google can flag an exit for browsers alone: on one such exit, measured within
@@ -763,7 +788,9 @@ put "/usr/local/sbin/$P-gemini-check" <<'GEM'
 #             tell a burned exit apart from a refusal that follows the whole host.
 set -uo pipefail
 [ -r /etc/default/@P@ ] && . /etc/default/@P@
-P=(--socks5-hostname "${BIND:-127.0.0.1}:${SOCKS_PORT:-1080}")
+# Bound to the packet path's address, which the routing rule sends into the tunnel. -4:
+# the path carries IPv4 only.
+P=(-4 --interface "${TUN_ADDR:-10.9.1.2}")
 [ "${1:-}" = --direct ] && P=(-4)
 UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
 d="$(mktemp -d)" || { echo "inconclusive (no temp dir)"; exit 2; }
@@ -797,20 +824,14 @@ U='https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendServi
 H=(-H 'Content-Type: application/x-www-form-urlencoded;charset=utf-8'
    -H 'Origin: https://gemini.google.com' -H 'Referer: https://gemini.google.com/' -H 'X-Same-Domain: 1')
 
-# Gemini can take a minute or more to answer, while Psiphon's servers close a connection
-# on which no byte has moved for 30 s. So a second request rides the same HTTP/2
-# connection and keeps it busy: its body trickles one byte every 2 s until the message's
-# transfer is over (its -w line goes to stderr, unbuffered, into $d/w). Google answers
-# that request 400 once its body ends, and the answer is discarded.
-i=0
-while ! grep -q message-done "$d/w" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 2; printf x; i=$((i + 1)); done |
-  curl --parallel "${C[@]}" "${H[@]}" --max-time 130 -o "$d/out" -w '%{stderr}message-done' \
-    --data-urlencode 'f.req=[null,"[[\"hi\"],null,null]"]' \
-    "$U?bl=${bl}&f.sid=${sid}&hl=en&_reqid=$(( RANDOM * 10 + 100000 ))&rt=c" \
-    --next "${C[@]}" "${H[@]}" -X POST -T - --max-time 130 -o /dev/null "$U?rt=c" \
-    >/dev/null 2>"$d/w"
+# Gemini can take a minute or more to answer. Through the packet path the connection may
+# stay silent that long; before 1.4 the check went through the SOCKS5 and had to keep it
+# busy with a second request trickling a byte every 2 s.
+curl "${C[@]}" "${H[@]}" --max-time 120 -o "$d/out" \
+  --data-urlencode 'f.req=[null,"[[\"hi\"],null,null]"]' \
+  "$U?bl=${bl}&f.sid=${sid}&hl=en&_reqid=$(( RANDOM * 10 + 100000 ))&rt=c" >/dev/null 2>&1
 
-# 1060 decides first: a held answer can open with a frame that is not a reply. Served
+# 1060 decides first: a long answer can open with a frame that is not a reply. Served
 # means a reply that names the place; 1096 trails every logged-out reply and says
 # nothing. The code opens the error's array: once a bare [1060], now [1060,null,"…"].
 errs="$(grep -oE 'BardErrorInfo",\[[0-9]+' "$d/out" 2>/dev/null | grep -oE '[0-9]+' | sort -u | tr '\n' ' ')"
@@ -1061,6 +1082,8 @@ HTTP_PORT="${HTTP_PORT:-8080}"
 PUBLISH_HTTP="${PUBLISH_HTTP:-1}"
 CONF_DIR="${CONF_DIR:-/opt/@P@/config}"
 BIND="${BIND:-127.0.0.1}"
+TUN_DEV="${TUN_DEV:-@P@}"
+TUN_TABLE="${TUN_TABLE:-}"
 S=(--socks5-hostname "${BIND}:${SOCKS_PORT}")
 
 # Starts the client on an empty config directory. The client keeps the servers it knows
@@ -1083,7 +1106,7 @@ status() {
   if [ "$PUBLISH_HTTP" = 1 ]; then
     echo "http      : ${BIND}:${HTTP_PORT}   (unused by xray; handy for curl -x)"
   else
-    echo "http      : not published"
+    echo "http      : off"
   fi
   local sr gl tn
   sr="$(docker logs "$NAME" 2>&1 | grep -oE '"serverRegion":"[A-Z]{2}"' | tail -1 | cut -d'"' -f4)"
@@ -1107,7 +1130,6 @@ status() {
     echo "captcha   : watched — Gemini's page is fetched as a browser (curl-impersonate $(cat /opt/@P@/curl-impersonate/VERSION 2>/dev/null || echo 'MISSING'))"
   fi
   echo -n "gemini    : "; /usr/local/sbin/@P@-gemini-check
-  echo -n "traffic   : "; docker exec "$NAME" cat /proc/net/dev 2>/dev/null | awk '/eth0/{printf "rx %.2f GB / tx %.2f GB\n", $2/1e9, $10/1e9}' || echo 'n/a'
 }
 
 case "${1:-status}" in
@@ -1157,6 +1179,9 @@ case "${1:-status}" in
     systemctl disable --now @P@-watchdog.timer @P@-watchdog.service \
                             @P@.service >/dev/null 2>&1
     docker rm -f "$NAME" >/dev/null 2>&1
+    # The packet path: its rule, its table, its device.
+    [ -n "$TUN_TABLE" ] && { ip rule del pref "$TUN_TABLE" 2>/dev/null; ip route flush table "$TUN_TABLE" 2>/dev/null; }
+    ip link show "$TUN_DEV" >/dev/null 2>&1 && ip tuntap del dev "$TUN_DEV" mode tun 2>/dev/null
     rm -f /etc/systemd/system/@P@.service \
           /etc/systemd/system/@P@-watchdog.service \
           /etc/systemd/system/@P@-watchdog.timer
@@ -1186,10 +1211,12 @@ case "${1:-status}" in
       [ -e "$p" ] && left="$left $p"
     done
     docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$NAME" && left="$left container:$NAME"
+    ip link show "$TUN_DEV" >/dev/null 2>&1 && left="$left device:$TUN_DEV"
+    [ -n "$TUN_TABLE" ] && ip rule show pref "$TUN_TABLE" 2>/dev/null | grep -q . && left="$left rule:$TUN_TABLE"
     docker image inspect "$IMAGE" >/dev/null 2>&1 \
       && echo "note: image $IMAGE kept, something else on this host references it"
     [ -n "$left" ] && { echo "removed, but these remain:$left" >&2; exit 1; }
-    echo "removed: units, container, image, config, state, log — and this CLI itself" ;;
+    echo "removed: units, container, image, packet path, config, state, log — and this CLI itself" ;;
   *) echo "usage: @P@ {status|rotate|region <CC>|pool '<CC CC …>'|speed|logs [n]|watchdog [n]|uninstall}" ;;
 esac
 CLI
@@ -1198,12 +1225,11 @@ chmod 755 "/usr/local/sbin/$P"
 # ---- units ------------------------------------------------------------------
 put "/etc/systemd/system/$P.service" <<'U1'
 [Unit]
-Description=@P@ egress tunnel (host-private SOCKS5 for xray)
+Description=@P@ egress tunnel (host-private SOCKS5 and packet path for xray)
 After=docker.service network-online.target
 Requires=docker.service
 
 [Service]
-ExecStartPre=/usr/local/sbin/@P@-prestart
 ExecStart=/usr/local/sbin/@P@-run
 ExecStop=/usr/bin/docker stop -t 10 @P@
 Restart=always
@@ -1274,13 +1300,34 @@ if [ "$TUNNEL_UP" = 0 ]; then
   say "watch it with:  $P logs"
 fi
 sleep 3
+
+# Load-bearing: the proxies listen on BIND and nowhere else. On the host's network a
+# wildcard is an open proxy, so the service is stopped rather than left running.
+OPEN=""
+OURS="$(docker top "$NAME" -eo pid 2>/dev/null | tail -n +2 | tr -d ' ' || true)"
+PORTS="$SOCKS_PORT"; [ "$PUBLISH_HTTP" = 1 ] && PORTS="$PORTS $HTTP_PORT"
+for port in $PORTS; do
+  while read -r addr pid; do
+    [ -n "$pid" ] && printf '%s\n' "$OURS" | grep -qx "$pid" || continue
+    [ "$addr" = "$BIND:$port" ] || OPEN="$OPEN $addr"
+  done < <(ss -tlnpH "sport = :$port" 2>/dev/null \
+           | awk '{p = ""; if (match($0, /pid=[0-9]+/)) p = substr($0, RSTART + 4, RLENGTH - 4); print $4, p}')
+done
+if [ -n "$OPEN" ]; then
+  systemctl stop $P.service >/dev/null 2>&1 || true
+  die "the client listens on$OPEN — not only on $BIND. That is an open proxy, so the service
+       is stopped. Check ListenInterface in $CONF_DIR/psiphon.config."
+fi
+
 echo
 /usr/local/sbin/$P status
 echo
-say "xray outbound:"
+say "xray outbounds — the SOCKS5 and the packet path, both through this tunnel:"
 cat <<OUT
     { "tag": "$OUT_TAG", "protocol": "socks",
       "settings": { "address": "$BIND", "port": $SOCKS_PORT } }
+    { "tag": "$TUN_TAG", "protocol": "freedom", "sendThrough": "$TUN_ADDR",
+      "streamSettings": { "sockopt": { "domainStrategy": "ForceIPv4" } } }
 OUT
 if [ "${BIND_CHANGED:-0}" = 1 ]; then
   printf '\033[1;33m    !! this run MOVED the address (%s -> %s), so the outbound above is\n' "$OLD_BIND" "$BIND"
