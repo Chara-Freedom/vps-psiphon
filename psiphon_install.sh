@@ -896,7 +896,8 @@ chmod 755 "/usr/local/sbin/$P-gemini-check"
 # ---- watchdog ---------------------------------------------------------------
 put "/usr/local/sbin/$P-watchdog" <<'WD'
 #!/usr/bin/env bash
-# Rotation triggers, in order of how certain they are:
+# Rotation triggers. Each rotates at the first failure except a slow tunnel (5), which
+# waits for FAIL_THRESHOLD failures in a row:
 #   1. tunnel dead       — SOCKS does not answer.
 #   2. denied country    — Google places the exit in DENY_REGIONS. Checked first.
 #   3. country mismatch  — Google's verdict ("GL":"XX" in YouTube's page source) is not

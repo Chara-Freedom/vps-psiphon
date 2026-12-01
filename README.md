@@ -4,17 +4,20 @@
 
 Psiphon as an egress point for an xray/remnawave node.
 
-The script runs the Psiphon client in a container, publishes its SOCKS5 on a
-host-private address and hands it to xray under systemd supervision. A separate watchdog tracks not
-just whether the tunnel is alive, but whether the exit address is still usable —
-and reconnects to a different one when it stops being usable.
+The script runs the Psiphon client in a container on the host's network, under systemd
+supervision, and gives xray two ways into one tunnel: a SOCKS5 on a host-private address,
+and a packet path — a tun device xray sends into by binding a connection to the device's
+address. Both leave from the same exit. They differ in what survives silence, in speed and
+in what they need: see [SOCKS and the packet path](#socks-and-the-packet-path). A separate
+watchdog tracks not just whether the tunnel is alive, but whether the exit address is
+still usable — and reconnects to a different one when it stops being usable.
 
-The xray outbound is five lines. The node does everything else.
+The xray outbounds are a few lines each. The node does everything else.
 
 Companion project: **[vps-warp](https://github.com/Chara-Freedom/vps-warp)** — the
 same idea over Cloudflare WARP. The two coexist without conflict: WARP works at
-kernel level through `fwmark`, vps-psiphon through a local SOCKS, so xray can
-hold both outbounds at once and split traffic by rules.
+kernel level through `fwmark`, vps-psiphon through a local SOCKS and the address of its
+own tun device, so xray can hold all their outbounds at once and split traffic by rules.
 
 > ⚠️ **Do not install this on a server inside the country you are circumventing.**
 > The Psiphon client generates recognisable outbound circumvention traffic: under
@@ -34,10 +37,11 @@ hold both outbounds at once and split traffic by rules.
 > [psiphon-docker#8](https://github.com/swarupsengupta2007/psiphon-docker/pull/8)
 > (2026-10-31) both its compose snippet and its `docker run` line publish on
 > `127.0.0.1`. The danger is a port line without that prefix — typed from memory or
-> copied from an older guide. This script never publishes on a wildcard of its own
-> accord: it binds either the docker0 gateway (the default) or `127.0.0.1` — both
-> host-private, and neither routable from outside. Which of the two, and why it
-> matters, is under [Where the SOCKS5 is published](#where-the-socks5-is-published).
+> copied from an older guide. This script never listens on a wildcard of its own
+> accord: the client runs on the host's network and listens on the docker0 gateway (the
+> default) or on `127.0.0.1` — both host-private, and neither routable from outside.
+> Which of the two, and why it matters, is under
+> [Where the proxies listen](#where-the-proxies-listen).
 > `--bind` takes any other address you hand it, a public one included — that is your
 > call to make, and the access control such an address then needs is yours to add.
 >
@@ -66,7 +70,9 @@ With an explicit exit country:
 bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh) --region DE
 ```
 
-Requires root, docker and curl.
+Requires root, docker, curl, iproute2 (`ip`), a tun device (`/dev/net/tun`) and Linux
+5.7 or newer: the client runs unprivileged and binds its own dials to the public
+interface.
 
 ### Flags
 
@@ -77,15 +83,15 @@ Requires root, docker and curl.
 | `--instance N` | 1 | which tunnel on this host, 1-99; N > 1 adds `-N` to every name — see Several tunnels on one host |
 | `--socks-port N` | 1080+N-1 | SOCKS5 port for xray |
 | `--http-port N` | 8080+N-1 | HTTP proxy port |
-| `--no-http` | — | do not publish the HTTP proxy at all; remembered across reinstalls |
-| `--http` | — | publish it after all — undoes a stored `--no-http` |
+| `--no-http` | — | do not run the HTTP proxy at all; remembered across reinstalls |
+| `--http` | — | run it after all — undoes a stored `--no-http` |
 | `--deny-regions 'CC…'` | `RU BY IR SY CU KP CN VE` | countries the exit must never be in; checked first, in every mode. Empty disables it |
 | `--bulk-test-mb N` | 4 | size of the watchdog's throughput download, MB — about 35 GB a month at 4. `0` judges the YouTube page instead, at no extra traffic, for a host whose traffic is metered or scarce. Remembered across reinstalls |
 | `--tunnel-pool N` | 1 | legacy: tunnels this instance keeps at once, 1-32 (Psiphon's `TunnelPoolSize`) — see A pool of tunnels in one instance. Remembered across reinstalls |
 | `--impersonate` | off | install curl-impersonate and send the Gemini check's page request and message with a browser's TLS handshake, so that a captcha Google shows browsers opening Gemini's page on the exit is seen and rotates at once — for a node whose Gemini leaves through the tunnel while `www.google.com` does not; see A captcha that cannot be solved. Remembered across reinstalls |
 | `--no-impersonate` | — | turn it off again and remove curl-impersonate |
-| `--bind ADDR` | docker0 gateway | host address the ports are published on |
-| `--bind-loopback` | — | publish on `127.0.0.1` instead of the gateway |
+| `--bind ADDR` | docker0 gateway | host address the proxies listen on; the first IPv4 address of its interface |
+| `--bind-loopback` | — | listen on `127.0.0.1` instead of the gateway |
 | `--image REF` | `swarupsengupta2007/psiphon:latest` | container image |
 | `--no-watchdog` | — | skip the watchdog |
 
@@ -111,13 +117,13 @@ server lists, and connects only once a fetch brings in a server there.
 
 ### Ports already in use
 
-Docker allocates host ports when the container starts, which is after the
+The client binds its ports when the container starts, which is after the
 installer has written its files and enabled its units. An unchecked collision
 therefore does not fail the install. What it used to give you, in order: a service
 looping on a bind error, then about two minutes of complete silence while the
 installer waited for a tunnel — the container runs with `--rm`, so each crash
 deleted it and there was no log left to report — and then a closing "here is your
-outbound" and exit 0, over a service that had never once run. Both published ports
+outbound" and exit 0, over a service that had never once run. Both ports
 are checked up front instead, and the two are not treated alike:
 
 - **SOCKS** is refused, never moved. This port is the one xray's outbound dials,
@@ -126,8 +132,8 @@ are checked up front instead, and the two are not treated alike:
   one for `--socks-port`.
 - **HTTP** is moved to the next free port, because nothing in this setup consumes
   it. A port you name explicitly with `--http-port` is refused rather than
-  reinterpreted; `--no-http` skips publishing it entirely. That last one is
-  stored, so a reinstall keeps the proxy unpublished until `--http` asks for it
+  reinterpreted; `--no-http` turns the proxy off entirely. That last one is
+  stored, so a reinstall keeps the proxy off until `--http` asks for it
   back — a decision to remove a port should not be undone by re-running the
   installer.
 
@@ -152,36 +158,100 @@ about three seconds from launch, rather than two minutes of nothing.
 }
 ```
 
-The installer prints this block with the address it actually resolved — copy that
-one, not the sample, since the default is read from the host.
+```json
+{
+  "tag": "psiphon-tun",
+  "protocol": "freedom",
+  "sendThrough": "10.9.1.2",
+  "streamSettings": {
+    "sockopt": { "domainStrategy": "ForceIPv4" }
+  }
+}
+```
 
-Routing rules are yours to decide. One constraint: **do not send UDP here** — the
-Psiphon local proxy does not support it (see Measurements).
+The first is the SOCKS5, the second the packet path: xray binds the connection to the tun
+device's address, and a routing rule on the host sends whatever leaves from that address
+into the tunnel. `ForceIPv4`, because the packet path carries IPv4 only. The installer
+prints both with the addresses it actually set — copy those, not the sample: the SOCKS
+address is read from the host, and the tun address follows the instance number.
 
-### Where the SOCKS5 is published
+The packet path needs xray on the host's network, since the tun address exists only there.
+A remnawave node runs that way; the installer warns if the xray container does not.
 
-Two addresses are supported, and the difference is measurable rather than stylistic:
+Routing rules are yours to decide. Through the SOCKS5 **do not send UDP** — the Psiphon
+local proxy does not support it (see Measurements).
 
-| | reachable by | carried by |
+### SOCKS and the packet path
+
+Both go through the same tunnel and leave from the same exit address: measured, YouTube
+reported the same `GL` and the same `remoteHost` through either. What differs is who holds
+the connection to the destination.
+
+- **SOCKS5.** Psiphon's server opens the connection to the destination itself, one per
+  request, and carries each over the tunnel in an SSH channel of its own (port
+  forwarding).
+- **Packet path.** The client relays IP packets between the tun device and the server over
+  one SSH channel, and the server passes them on to the internet. The TCP connection runs
+  from the host to the destination.
+
+Measured on 2026-12-01, both paths through the same tunnels:
+
+| | SOCKS5 | Packet path |
 |---|---|---|
-| docker0 gateway — default, usually `172.17.0.1` | the host, and containers on the default bridge | the kernel |
-| `127.0.0.1` — `--bind-loopback` | processes on the host only | `docker-proxy`, in userspace |
+| Idle connection | closed by Psiphon's server 30 s after its last byte | not closed: alive at the end of every test, 120–200 s |
+| One connection, fast server | 64–69 MB/s | 30–31 MB/s |
+| Eight connections at once | 66–80 MB/s in total | 26–34 MB/s in total |
+| One connection, slow server | 1.0–1.1 MB/s | 0.4–0.5 MB/s |
+| Request latency (`generate_204`) | 64–76 ms | 80–94 ms |
+| UDP | not supported | carried: DNS sent straight to `8.8.8.8` answered |
+| Name resolution | by Psiphon's server (`socks5-hostname`) | by xray on the host |
+| Needs | docker | also a tun device, xray on the host's network, Linux 5.7+ |
 
-Docker writes a DNAT rule for every published port, but a loopback destination
-needs `net.ipv4.conf.all.route_localnet`, which docker does not set. On loopback
-that rule therefore never fires — its packet counter sits at zero — and
-`docker-proxy` copies every byte between two sockets in userspace instead. On a
-node carrying ~100 new connections per second that copy measured 0.10 of a core
-sustained and 0.27-0.36 at peak; the same traffic published on the gateway took it
-to exactly 0.00, with throughput unchanged. Bulk transfers hide this — the cost is
-in connection setup, so the busier the node, the worse loopback looks.
+**The idle cut.** Psiphon's servers close a port-forwarded connection on which no byte has
+moved in either direction for 30 seconds — `IdleTCPPortForwardTimeoutMilliseconds`, 30000 by
+default in Psiphon's server code and set on their side; no client setting reaches it. A TLS
+connection to `daily-cloudcode-pa.googleapis.com` left idle ended 28.4–30.1 s after its last
+byte through each of seven tunnels, and stayed open 150 s from the host's own address. TCP
+keepalive does not hold it: a keepalive carries no payload, and the server counts payload.
+A client that sends nothing while it waits for a slow answer loses the connection after
+30 s. On the packet path the server keeps no such timer — a flow idle for 60 s is only
+dropped from its tracking and taken up again by the next packet — and the same idle
+connection was alive at the end of every test.
 
-Neither address is reachable from the internet. What the gateway costs is that
-other containers on the default bridge reach the tunnel too, which is what
-`--bind-loopback` is for when that matters more than the core does. Those two are
-what the installer chooses between on its own; `--bind ADDR` publishes on any
-address you name instead, and guarding one that is reachable from outside is then
-yours to do.
+**The speed.** On the packet path one tunnel carried about 30 MB/s whatever the number of
+connections, against 66–80 MB/s through the SOCKS5 of the same tunnel. The packet channel's
+window (`SSHPacketTunnelChannelWindowSize`, 16 × 32 KB by default) is not what caps it:
+raised to its maximum, 128, the packet path carried 30–34 MB/s.
+
+**The first packet.** The server takes the client's address from the first packet of a
+session and sends every reply there. So nothing but traffic from the tun address is routed
+into the device — never a default route. In a test where a default route pointed into the
+device from the start, the client's own dials to other Psiphon servers leaked into it with
+another source address, and 7 of 8 new tunnels carried nothing back; with only traffic from
+the tun address routed in, 8 of 8 worked.
+
+### Where the proxies listen
+
+The container runs on the host's network, so the client listens on the host itself — on
+the interface Psiphon is given (`ListenInterface`), at its first IPv4 address. Two addresses
+are supported:
+
+| | reachable by |
+|---|---|
+| docker0 gateway — default, usually `172.17.0.1` | the host, and containers on the default bridge |
+| `127.0.0.1` — `--bind-loopback` | processes on the host only |
+
+Neither is reachable from the internet. What the gateway costs is that other containers on
+the default bridge reach the tunnel too, which is what `--bind-loopback` is for when that
+matters. `--bind ADDR` listens on any address you name instead — the first IPv4 address of
+its interface — and guarding one that is reachable from outside is then yours to do.
+
+Until 1.4 the ports were published through docker, and on loopback that cost a core:
+docker writes a DNAT rule for every published port, but a loopback destination needs
+`net.ipv4.conf.all.route_localnet`, which docker does not set, so `docker-proxy` copied
+every byte in userspace — 0.10 of a core sustained on a node carrying ~100 new connections
+per second, 0.27-0.36 at peak, against 0.00 on the gateway. With nothing published,
+neither address carries that cost now.
 
 Moving this on an existing install takes two edits and needs both: re-run the
 installer with the new setting, and change the address in the outbound. The
@@ -219,7 +289,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/ma
 Every name gets `-2`: the CLI is `vps-psiphon-2`, the units `vps-psiphon-2.service`
 and `vps-psiphon-2-watchdog.timer`, the parameters `/etc/default/vps-psiphon-2`. Its
 ports default to `1080+N-1` and `8080+N-1` — 1081 and 8081 for the second — and a
-taken HTTP port moves as usual. The first instance keeps its plain names, so an
+taken HTTP port moves as usual. Its packet path is its own as well: the device
+`vps-psiphon-2`, the address `10.9.2.2`, routing table 5102, outbound tag
+`psiphon-tun-2`. The first instance keeps its plain names, so an
 existing install is not touched. Two instances share nothing but the image: each has
 its own exit, pool, watchdog and journal, and `vps-psiphon-2 uninstall` removes only
 its own files. Numbers only, 1 to 99 — a word could collide with the first instance's
@@ -291,7 +363,7 @@ it. The setting is remembered across reinstalls and applies from the next restar
 ## Managing it
 
 ```
-vps-psiphon                 state: region, server's country, exit IP, Google's verdict, Gemini's answer, traffic
+vps-psiphon                 state: region, server's country, exit IP, Google's verdict, Gemini's answer
 vps-psiphon rotate          fresh tunnel → different exit IP
 vps-psiphon region JP       change exit country
 vps-psiphon pool 'DE NL FR' countries to rotate through ('' clears it)
@@ -308,11 +380,12 @@ A second instance answers to `vps-psiphon-2`, with the same commands.
 | File | Role |
 |---|---|
 | `/etc/default/vps-psiphon` | parameters |
-| `/usr/local/sbin/vps-psiphon-run` | container launcher (`ExecStart`); writes the window, the pool size, tactics off and the protocol list into Psiphon's config at every start |
+| `/usr/local/sbin/vps-psiphon-run` | container launcher (`ExecStart`); at every start brings up the packet path and writes the ports, the listen interface, the window, the pool size, tactics off and the protocol list into Psiphon's config |
 | `/usr/local/sbin/vps-psiphon-watchdog` | liveness + unusable-exit detector |
 | `/usr/local/sbin/vps-psiphon-gemini-check` | asks Gemini itself whether it serves the exit |
 | `/usr/local/sbin/vps-psiphon` | CLI |
 | `vps-psiphon.service` | container under systemd, `Restart=always` |
+| `vps-psiphon` device, `10.9.1.2/30` | the packet path: a tun device owned by the client's user, and a rule `from 10.9.1.2 lookup 5101` that routes into it |
 | `vps-psiphon-watchdog.timer` | check every 5 minutes |
 | `/opt/vps-psiphon/config` | Psiphon config (container volume) |
 | `/opt/vps-psiphon/curl-impersonate` | with `--impersonate` only: the latest curl-impersonate release, checked against its sha256 |
@@ -325,8 +398,8 @@ For instance N > 1, every name above carries `-N`: `/etc/default/vps-psiphon-2`,
 
 ## The watchdog
 
-Six rotation triggers, in order of how certain they are, and a seventh with
-`--impersonate`:
+Rotation triggers. Each rotates at the first failure except a slow tunnel, which waits for
+a second failure in a row; the seventh applies only with `--impersonate`:
 
 1. **tunnel dead** — SOCKS does not answer.
 2. **denied country** — Google places the exit in a sanctioned or Google-blocked
@@ -443,6 +516,11 @@ Six rotation triggers, in order of how certain they are, and a seventh with
    `www.google.com/sorry` rotates at once — see
    [A captcha that cannot be solved](#a-captcha-that-cannot-be-solved). No request is
    added.
+8. **denied behind the captcha** — when the check's message is sent to Google's captcha,
+   Gemini's own answer is out of sight; on some exits that is most checks. Then, and only
+   then, the check reads the country Google Search places the exit in, and a country in
+   `DENY_REGIONS` rotates at once — see
+   [The captcha on the anonymous message](#the-captcha-on-the-anonymous-message).
 
 Only a slow tunnel waits for a second failure in a row. Every other trigger is decisive:
 one failure rotates at once, because those do not pass by themselves. Across four
@@ -639,22 +717,23 @@ cookies, send one message. A serving address replies and states the country Gemi
 places it in; a refused one returns error 1060 and no reply. Every refused address
 above gave 1060 and every serving one replied, which is why one refusal is enough.
 
-The answer can take a minute or more, while Psiphon's servers close a connection on
-which no byte has moved for 30 seconds (`IdleTCPPortForwardTimeoutMilliseconds`, set on
-their side). So the message is held open: a second request rides the same HTTP/2
-connection, its body trickling one byte every two seconds until the answer is in, two
-minutes at most; Google answers that request 400, and it is discarded. Without it,
-every answer slower than 30 seconds, a reply or a refusal alike, reached the check
-through the tunnel as nothing at all. A held answer can open with a frame that is not
-a reply, so 1060 is read first, and only a reply that names a place counts as served.
+The answer can take a minute or more, and through the SOCKS5 Psiphon's servers close a
+connection after 30 seconds without a byte. So the check goes by the packet path, where a
+silent connection is not cut, and waits two minutes at most; the exit is the same. Until
+1.4 it went through the SOCKS5 and held the message open with a second request on the same
+HTTP/2 connection, its body trickling one byte every two seconds; before that, every answer
+slower than 30 seconds, a reply or a refusal alike, reached the check as nothing at all. A
+long answer can open with a frame that is not a reply, so 1060 is read first, and only a
+reply that names a place counts as served.
 
 ```
 vps-psiphon-gemini-check            # through the tunnel
 vps-psiphon-gemini-check --direct   # from the host's own address
 ```
 
-Exit status 0 means served, 1 refused, 2 inconclusive, and with `--impersonate` 3 a
-captcha (next section). The watchdog asks at every check and rotates on a refusal;
+Exit status 0 means served, 1 refused, 2 inconclusive, with `--impersonate` 3 a captcha
+(next section), and 4 a denied country behind the captcha
+([The captcha on the anonymous message](#the-captcha-on-the-anonymous-message)). The watchdog asks at every check and rotates on a refusal;
 `vps-psiphon status` asks as well. What tells an address problem apart from your
 account: an account-level restriction follows you from exit to exit, while this one
 disappears the moment the exit changes.
@@ -726,6 +805,37 @@ instead (`v2.3.2` at the time of writing; Google's flag answers any browser's
 handshake, so an older Chrome serves as well). If that fails too — GitHub unreachable,
 say — a first install stops before changing anything, and a reinstall keeps the build
 it already has.
+
+### The captcha on the anonymous message
+
+The check's message is anonymous, and Google often sends it to its captcha. Then Gemini's
+own answer — a reply or 1060 — is out of sight, and the check reads inconclusive. Measured:
+
+| | Checks | Message sent to `/sorry` |
+|---|---|---|
+| Seven tunnels' watchdog logs, 2026-11-13 to 2026-12-01 | about 35 000 | 15 383 (44%); on one tunnel 71–86% a day in the last week |
+| New tunnels in NL drawn one after another, 2026-12-01, 17 different exits | 37 | 34; Gemini replied twice, one page went unanswered |
+
+Users were served meanwhile: on an exit where every check for hours ended in that captcha,
+Gemini kept serving the people routed through it. What is behind the captcha the logs show
+where it lifted: on 40 tunnels the captcha came and went, and the next verdict was a reply
+30 times and a refusal never. 1060 itself was rare — three times in those 18 days, each on
+a tunnel without the captcha. Whether plain curl and a browser's handshake see the message
+differently, two comparisons say no: both got a reply on one exit, and both got the captcha
+on the other.
+
+A refusal can still hide behind it. A contributor, zeroo011, saw Gemini tell him, signed in,
+that his country was not supported while the watchdog read inconclusive. On two such exits
+Google Search placed the address in Iran and in Russia — in the `lang` attribute of its
+front page, `lang="en-IR"` and `lang="en-RU"` — while YouTube and Psiphon both said the
+Netherlands ([PR #6](https://github.com/Chara-Freedom/vps-psiphon/pull/6)). So when the
+message meets the captcha, and only then, the check reads that attribute from
+`www.google.com/?hl=en` by the same path. A country in `DENY_REGIONS` is exit status 4,
+`DENIED`, and the watchdog rotates at once. Any other is logged beside the verdict —
+`inconclusive (StreamGenerate sent to /sorry; Google Search: NL)` — and decides nothing; a
+bare `lang="en"`, as on US exits, names no country. Among the 37 exits above, Search read
+the Netherlands on every one it answered, the address the contributor had seen read
+`en-RU` included.
 
 ### AI Studio keeps a third one
 
@@ -979,19 +1089,23 @@ serve them well. An exit server carrying a host's traffic is simply not that cas
 
 ## Pitfalls
 
-- **The `BIND` prefix on the published ports is load-bearing.** Inside the
-  container psiphon listens on `0.0.0.0`, so `-p 1080:1080` with no address prefix
-  publishes an open SOCKS proxy to the internet. The script always supplies one —
-  the docker0 gateway or `127.0.0.1`, both host-private — and never picks a
-  wildcard on its own, though a `--bind` you name is used exactly as given. Keep
-  it in mind if you edit by hand.
-- **A host firewall does not contain a published container port.** Docker's publish
-  is a DNAT rule in `nat/PREROUTING`, which runs before the filter rules ufw
-  manages, so `ufw deny 1080` on an exposed port changes nothing and "the firewall
-  is up" is not evidence the port is closed. Check what is actually listening —
-  `ss -tlnp | grep 1080` should show your `BIND` address, never `0.0.0.0` or `[::]`. If you
-  must leave a port published wider, filter it in the `DOCKER-USER` chain, which
-  docker consults first.
+- **`ListenInterface` is load-bearing.** The client runs on the host's network, and the
+  image's config template says `"ListenInterface": "any"` — every address the host has,
+  an open proxy. The launcher writes the interface of `BIND` at every start and does not
+  start the client unless the file carries exactly that one value; the installer then
+  checks that nothing of the client's listens anywhere else, and stops the service if
+  it does. Keep it in mind if you edit by hand.
+- **Since 1.4 nothing is published through docker.** The client listens on the host
+  itself, so a host firewall applies to its ports like to any other, and a
+  `DOCKER-USER` rule written for an older install has nothing left to filter.
+  `ss -tlnp | grep 1080` should show your `BIND` address, never `0.0.0.0` or `[::]`.
+- **Nothing but traffic from the tun address may be routed into the device.** Psiphon's
+  server takes the client's address from the first packet of a session and answers
+  there; a packet with another source address arriving first leaves the packet path
+  dead for that session — see [SOCKS and the packet path](#socks-and-the-packet-path).
+  A default route into the device does exactly that.
+- **The SOCKS5's traffic is not counted apart.** On the host's network the container has
+  no interface of its own, so `status` no longer shows the tunnel's traffic.
 - **Before 1.3 an empty region was not auto.** The image's config template carries
   `"EgressRegion": "SG"`, and the image replaces it only with a value that is not
   empty, so an empty `EGRESS_REGION` exited through Singapore. Since 1.3 the launcher
@@ -1002,7 +1116,7 @@ serve them well. An exit server carrying a host's traffic is simply not that cas
   `127.0.0.1` names that container, not the tunnel. The default gateway address
   carries no such ambiguity and needs nothing changed about xray. The script checks
   and warns.
-- **Moving the published address is two edits, not one.** The installer rewrites
+- **Moving the listening address is two edits, not one.** The installer rewrites
   its own files; the outbound lives in your panel, out of its reach. Until both are
   done the tunnel is up, every check reads green, and it carries nothing.
 - **`TargetServerEntry`** in the Psiphon config pins one specific server, but it
@@ -1015,7 +1129,8 @@ serve them well. An exit server carrying a host's traffic is simply not that cas
 vps-psiphon uninstall
 ```
 
-Removes the units, the container, the image, the config directory (with
+Removes the units, the container, the image, the packet path (its device, rule and
+routing table), the config directory (with
 curl-impersonate, if it was installed), the watchdog log and state — and finally
 unlinks itself, so nothing is left to clean up by hand. It
 then checks the disk and, if anything survived, names it and exits non-zero.
