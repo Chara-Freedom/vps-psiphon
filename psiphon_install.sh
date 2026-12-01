@@ -91,8 +91,9 @@ psiphon_install.sh $VERSION [options]
                        over them, so one user may leave from several addresses at
                        once. To split a heavy load, prefer --instance. Remembered
                        across reinstalls.
-  --impersonate        install curl-impersonate and let the Gemini check fetch its
-                       page with a browser's TLS handshake. Google can flag an exit
+  --impersonate        install curl-impersonate and let the Gemini check send its
+                       page request and its message with a browser's TLS
+                       handshake. Google can flag an exit
                        for browsers alone and send them to a captcha; a redirect
                        to it then rotates at once. For a node whose Gemini leaves
                        through this tunnel while www.google.com does not — there
@@ -372,7 +373,8 @@ if [ "$PUBLISH_HTTP" = 1 ]; then HTTP_DESC="$BIND:$HTTP_PORT"; else HTTP_DESC="o
 say "vps-psiphon $VERSION  image=$IMAGE  egress=${EGRESS_REGION:-auto}  device=$DEVICE_REGION  socks=$BIND:$SOCKS_PORT  http=$HTTP_DESC  packet=$TUN_DEV $TUN_ADDR"
 
 # --------------------------------------------------------- curl-impersonate --
-# With --impersonate the Gemini check fetches its page with a browser's TLS handshake.
+# With --impersonate the Gemini check sends its page request and its message with a
+# browser's TLS handshake.
 # The build is the latest release of lexiforest/curl-impersonate, checked against the
 # sha256 digest GitHub publishes for the asset. Both are read from github.com, not from
 # the API: the API's anonymous limit is 60 requests an hour per address, and an exit
@@ -597,11 +599,11 @@ BULK_TEST_MB=$BULK_TEST_MB
 # connections. Separate instances split a heavy load better. 1 = Psiphon's own default,
 # one tunnel.
 TUNNEL_POOL_SIZE=$TUNNEL_POOL
-# 1: the Gemini check fetches its page with curl-impersonate, installed by --impersonate
-# in /opt/$P/curl-impersonate, so the request carries a browser's TLS handshake. Google
-# can flag an exit for browsers alone: Gemini then sends them to a captcha on
-# www.google.com, and where that host does not leave through this tunnel the captcha
-# cannot be solved. A redirect to it rotates at once. 0: plain curl, which that flag
+# 1: the Gemini check sends its page request and its message with curl-impersonate,
+# installed by --impersonate in /opt/$P/curl-impersonate, so both carry a browser's TLS
+# handshake. Google can flag an exit for browsers alone: Gemini then sends them to a
+# captcha on www.google.com, and where that host does not leave through this tunnel the
+# captcha cannot be solved. A redirect of either to it rotates at once. 0: plain curl, which that flag
 # lets through. Set it with --impersonate or --no-impersonate, which also install or
 # remove the build.
 IMPERSONATE=$IMPERSONATE
@@ -778,11 +780,13 @@ put "/usr/local/sbin/$P-gemini-check" <<'GEM'
 # a silent connection is not cut, while through the SOCKS5 Psiphon's servers close it
 # after 30 s without a byte, and Gemini can take a minute or more to answer.
 #
-# With IMPERSONATE=1 the page is fetched by curl-impersonate as the newest Chrome it
-# knows. Google can flag an exit for browsers alone: on one such exit, measured within
-# a few minutes, every browser handshake (Chrome, Firefox, Safari) was redirected to the
-# captcha, with or without a browser's headers, while plain curl got the page, with or
-# without them — the handshake decides. The message itself still goes by plain curl.
+# With IMPERSONATE=1 the page and the message both go by curl-impersonate as the newest
+# Chrome it knows. Google can flag an exit for browsers alone: on one such exit, measured
+# within a few minutes, every browser handshake (Chrome, Firefox, Safari) was redirected
+# to the captcha, with or without a browser's headers, while plain curl got the page,
+# with or without them — the handshake decides. And the page can pass while the message
+# does not: on several exits a browser got the page and its message was sent to the
+# captcha (reported by zeroo011, PR #6). Either redirect is a CAPTCHA.
 #
 #   --direct  probe from this host's own address instead of through the tunnel, to
 #             tell a burned exit apart from a refusal that follows the whole host.
@@ -805,7 +809,7 @@ if [ "${IMPERSONATE:-0}" = 1 ]; then
   if [ -n "$n" ] && [ -x "$ci/curl-impersonate" ]; then
     G=("$ci/curl_chrome$n" -s "${P[@]}" -b "$d/jar" -c "$d/jar"); imp=1
   else
-    note=" (impersonate is on, but no curl-impersonate build is installed: the page went by plain curl)"
+    note=" (impersonate is on, but no curl-impersonate build is installed: the check went by plain curl)"
   fi
 fi
 
@@ -827,9 +831,13 @@ H=(-H 'Content-Type: application/x-www-form-urlencoded;charset=utf-8'
 # Gemini can take a minute or more to answer. Through the packet path the connection may
 # stay silent that long; before 1.4 the check went through the SOCKS5 and had to keep it
 # busy with a second request trickling a byte every 2 s.
-curl "${C[@]}" "${H[@]}" --max-time 120 -o "$d/out" \
+mcode="$("${G[@]}" "${H[@]}" --max-time 120 -o "$d/out" -D "$d/mhead" -w '%{http_code}' \
   --data-urlencode 'f.req=[null,"[[\"hi\"],null,null]"]' \
-  "$U?bl=${bl}&f.sid=${sid}&hl=en&_reqid=$(( RANDOM * 10 + 100000 ))&rt=c" >/dev/null 2>&1
+  "$U?bl=${bl}&f.sid=${sid}&hl=en&_reqid=$(( RANDOM * 10 + 100000 ))&rt=c" 2>/dev/null || true)"
+if [ "$imp" = 1 ] && [ "$mcode" = 302 ] &&
+   grep -qiE '^location: *https://[^/]*google\.[a-z.]+/sorry/' "$d/mhead" 2>/dev/null; then
+  echo "CAPTCHA — the page passed, but Google sends a browser's message on this exit to /sorry"; exit 3
+fi
 
 # 1060 decides first: a long answer can open with a frame that is not a reply. Served
 # means a reply that names the place; 1096 trails every logged-out reply and says
@@ -843,9 +851,10 @@ where="$(grep -oE '\\"[^"\\]+\\",\\"SWML_DESCRIPTION' "$d/out" 2>/dev/null | hea
 if grep -q '"wrb.fr",null,"\[' "$d/out" 2>/dev/null; then
   echo "inconclusive (an answer without a place${errs:+, error ${errs% }})$note"; exit 2
 fi
-# A message Google sends to its captcha gets a 302 page in place of an answer. Told apart
-# from silence in the journal, but never a rotation: the message goes by plain curl, and
-# a captcha for curl's handshake says nothing about what a browser gets on this exit.
+# A message Google sends to its captcha gets a 302 page in place of an answer. Without
+# IMPERSONATE it went by plain curl, and a captcha for curl's handshake says nothing about
+# what a browser gets on this exit: told apart from silence in the journal, never a
+# rotation.
 if grep -qiE 'https://[^/"]*google\.[a-z.]+/sorry/' "$d/out" 2>/dev/null; then
   echo "inconclusive (StreamGenerate sent to /sorry)$note"; exit 2
 fi
@@ -875,10 +884,10 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 #   6. Gemini refuses    — asked at every check, like everything above; Gemini keeps a
 #      geo-check of its own, and its answer about an exit can change while the tunnel
 #      lasts. Error 1060 rotates at once, without waiting for a second failure.
-#   7. Google captcha    — with IMPERSONATE=1 only: the Gemini check's page, fetched with
-#      a browser's handshake, is redirected to www.google.com/sorry. Where that host
-#      leaves from another address, the captcha cannot be solved, so it rotates at once.
-#      No request is added: it is the page the Gemini check fetches anyway.
+#   7. Google captcha    — with IMPERSONATE=1 only: the Gemini check's page or its message,
+#      sent with a browser's handshake, is redirected to www.google.com/sorry. Where that
+#      host leaves from another address, the captcha cannot be solved, so it rotates at
+#      once. No request is added: they are the requests the Gemini check sends anyway.
 # With a pool (TUNNEL_POOL_SIZE > 1) every probe rides whichever tunnel takes its
 # connection: a bad tunnel is caught when a probe lands on it, SOCKS is dead only when
 # every tunnel is, and a rotation restarts the whole pool.
@@ -1127,7 +1136,7 @@ status() {
   [ -n "$gl_verdict" ] || gl_verdict="Google's own verdict about this exit"
   echo "country   : ${gl:-?}   ($gl_verdict)"
   if [ "${IMPERSONATE:-0}" = 1 ]; then
-    echo "captcha   : watched — Gemini's page is fetched as a browser (curl-impersonate $(cat /opt/@P@/curl-impersonate/VERSION 2>/dev/null || echo 'MISSING'))"
+    echo "captcha   : watched — Gemini's page and message go as a browser's (curl-impersonate $(cat /opt/@P@/curl-impersonate/VERSION 2>/dev/null || echo 'MISSING'))"
   fi
   echo -n "gemini    : "; /usr/local/sbin/@P@-gemini-check
 }
