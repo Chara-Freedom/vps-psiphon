@@ -775,6 +775,8 @@ put "/usr/local/sbin/$P-gemini-check" <<'GEM'
 #   exit 2  inconclusive  anything else — never grounds for a rotation
 #   exit 3  CAPTCHA       with IMPERSONATE=1 only: Google sends a browser opening Gemini's
 #                         page on this exit to its captcha on www.google.com/sorry
+#   exit 4  DENIED        the message went to the captcha, so Gemini's verdict is out of
+#                         sight, and Google Search places this exit in DENY_REGIONS
 # Logged out: the page is fetched for its session fields and cookies, then one message
 # is sent and its answer awaited (two minutes at most). Both go by the packet path: it
 # leaves from the same exit as the SOCKS5, so Gemini judges the same address, and there
@@ -828,13 +830,33 @@ U='https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendServi
 H=(-H 'Content-Type: application/x-www-form-urlencoded;charset=utf-8'
    -H 'Origin: https://gemini.google.com' -H 'Referer: https://gemini.google.com/' -H 'X-Same-Domain: 1')
 
+# The message went to the captcha, so Gemini's own verdict — a reply or 1060 — is out of
+# sight. That is a blind spot: behind it can sit an exit Google places in a denied
+# country, where Gemini tells a user signed in "this country isn't supported" while
+# this check reads inconclusive. Google Search names the country it places the exit in,
+# in the lang attribute of its page ("en-IR"), so it is asked here, and only here.
+# Reported by zeroo011 (PR #6): on two exits whose message went to /sorry, Search read
+# en-IR and en-RU, and Gemini refused a signed-in user there; on exits where Search read
+# the expected country, Gemini served. A bare "en", as on US exits, names no country and
+# judges nothing.
+sorry_verdict() {
+  local sc
+  sc="$("${G[@]}" --max-time 25 'https://www.google.com/?hl=en' 2>/dev/null \
+        | grep -oE '<html[^>]* lang="[a-z]{2,3}-[A-Z]{2}"' | head -1 | grep -oE '[A-Z]{2}"$' | tr -d '"')"
+  case " ${DENY_REGIONS:-} " in
+    *" ${sc:-none} "*) echo "DENIED — $1, and Google Search places this exit in $sc$note"; exit 4 ;;
+  esac
+  echo "inconclusive ($1; Google Search: ${sc:-no country})$note"; exit 2
+}
+
 # Gemini can take a minute or more to answer. Through the packet path the connection may
 # stay silent that long; before 1.4 the check went through the SOCKS5 and had to keep it
 # busy with a second request trickling a byte every 2 s.
 mcode="$("${G[@]}" "${H[@]}" --max-time 120 -o "$d/out" -D "$d/mhead" -w '%{http_code}' \
   --data-urlencode 'f.req=[null,"[[\"hi\"],null,null]"]' \
   "$U?bl=${bl}&f.sid=${sid}&hl=en&_reqid=$(( RANDOM * 10 + 100000 ))&rt=c" 2>/dev/null || true)"
-# A browser's message sent to the captcha is logged, never rotated. --impersonate exists
+# A browser's message sent to the captcha does not rotate by itself; only the Search
+# country in sorry_verdict above can decide it. --impersonate exists
 # for the captcha on the page: there Gemini sends a browser to /sorry before anything
 # else, and in a split route, where www.google.com leaves from another address, that
 # captcha cannot be solved — it locked users out of Gemini. The
@@ -845,7 +867,7 @@ mcode="$("${G[@]}" "${H[@]}" --max-time 120 -o "$d/out" -D "$d/mhead" -w '%{http
 # reach users. Pointed out by zeroo011 (PR #6): the message used to go by plain curl.
 if [ "$imp" = 1 ] && [ "$mcode" = 302 ] &&
    grep -qiE '^location: *https://[^/]*google\.[a-z.]+/sorry/' "$d/mhead" 2>/dev/null; then
-  echo "inconclusive (the page passed; a browser's anonymous message was sent to /sorry)$note"; exit 2
+  sorry_verdict "the page passed; a browser's anonymous message was sent to /sorry"
 fi
 
 # 1060 decides first: a long answer can open with a frame that is not a reply. Served
@@ -862,10 +884,10 @@ if grep -q '"wrb.fr",null,"\[' "$d/out" 2>/dev/null; then
 fi
 # A message Google sends to its captcha gets a 302 page in place of an answer. Without
 # IMPERSONATE it went by plain curl, and a captcha for curl's handshake says nothing about
-# what a browser gets on this exit: told apart from silence in the journal, never a
-# rotation.
+# what a browser gets on this exit: told apart from silence in the journal, and decided
+# only by the Search country in sorry_verdict above.
 if grep -qiE 'https://[^/"]*google\.[a-z.]+/sorry/' "$d/out" 2>/dev/null; then
-  echo "inconclusive (StreamGenerate sent to /sorry)$note"; exit 2
+  sorry_verdict "StreamGenerate sent to /sorry"
 fi
 echo "inconclusive (no reply${errs:+, error ${errs% }})$note"; exit 2
 GEM
@@ -898,6 +920,9 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 #      leaves from another address, the captcha cannot be solved, so it rotates at once.
 #      No request is added: it is the page the Gemini check fetches anyway. Its message
 #      goes with the same handshake, but a redirect of the message alone is only logged.
+#   8. denied behind the captcha — the Gemini check's message is sent to /sorry, which
+#      hides Gemini's own verdict, and Google Search places the exit in DENY_REGIONS.
+#      Search is asked only then. Rotates at once.
 # With a pool (TUNNEL_POOL_SIZE > 1) every probe rides whichever tunnel takes its
 # connection: a bad tunnel is caught when a probe lands on it, SOCKS is dead only when
 # every tunnel is, and a rotation restarts the whole pool.
@@ -1043,6 +1068,9 @@ if [ "$alive" = 1 ] && [ "$decisive" = 0 ]; then
   elif [ "$grc" = 3 ]; then
     decisive=1
     reason="google-captcha (a browser on this exit is sent to /sorry — decisive)${reason:+; also $reason}"
+  elif [ "$grc" = 4 ]; then
+    decisive=1
+    reason="gemini-denied (its message is sent to /sorry and Google Search places the exit in a denied country — decisive)${reason:+; also $reason}"
   fi
 fi
 
