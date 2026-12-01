@@ -21,39 +21,32 @@ hold both outbounds at once and split traffic by rules.
 > DPI it is both blockable itself and a fingerprint that exposes the server. This
 > belongs on a foreign node you already reach through your own transport.
 
-> ⚠️ **Running the image by hand is not equivalent, and the difference is a public
-> open proxy.** Psiphon listens on `0.0.0.0` inside the container, so the plain
-> `docker run -p 1080:1080` — or the compose snippet you will find alongside the
-> image — publishes SOCKS5, and the HTTP proxy with it, on *every* address the host
-> has, with no authentication. Port 1080 is scanned continuously; an exposed one is
-> found within hours and lands on public open-proxy lists, from where reputation
-> blocklists pick it up — being an open proxy is a listable condition on its own,
-> independent of anything you send. After that, strangers' traffic leaves through
-> your tunnel, on your bandwidth, and any egress filtering you run by port number
-> does not see it: whatever they do is encapsulated inside the tunnel's own
-> connection. This script never publishes on a wildcard of its own accord: it binds
-> either the docker0 gateway (the default) or `127.0.0.1` — both host-private, and
-> neither routable from outside. Which of the two, and why it matters, is under
-> [Where the SOCKS5 is published](#where-the-socks5-is-published). `--bind` takes
-> any other address you hand it, a public one included — that is your call to make,
-> and the access control such an address then needs is yours to add.
+> ⚠️ **If you run the image by hand, publish its ports with an address.** Psiphon
+> listens on `0.0.0.0` inside the container, so a `docker run -p 1080:1080` with no
+> address in front publishes SOCKS5, and the HTTP proxy with it, on *every* address
+> the host has, with no authentication. Port 1080 is scanned continuously; an exposed
+> one is found within hours and lands on public open-proxy lists, from where
+> reputation blocklists pick it up — being an open proxy is a listable condition on
+> its own, independent of anything you send. After that, strangers' traffic leaves
+> through your tunnel, on your bandwidth, and any egress filtering you run by port
+> number does not see it: whatever they do is encapsulated inside the tunnel's own
+> connection. The image's own instructions no longer do this: since
+> [psiphon-docker#8](https://github.com/swarupsengupta2007/psiphon-docker/pull/8)
+> (2026-10-31) both its compose snippet and its `docker run` line publish on
+> `127.0.0.1`. The danger is a port line without that prefix — typed from memory or
+> copied from an older guide. This script never publishes on a wildcard of its own
+> accord: it binds either the docker0 gateway (the default) or `127.0.0.1` — both
+> host-private, and neither routable from outside. Which of the two, and why it
+> matters, is under [Where the SOCKS5 is published](#where-the-socks5-is-published).
+> `--bind` takes any other address you hand it, a public one included — that is your
+> call to make, and the access control such an address then needs is yours to add.
 >
-> If you use the image by hand regardless, the published ports are what you have to
-> change — both of them, in the compose file the image ships with:
->
-> ```yaml
-> ports:
->   - "127.0.0.1:1080:1080"   # shipped as 1080:1080
->   - "127.0.0.1:8080:8080"   # shipped as 8080:8080
-> ```
->
-> and `-p 127.0.0.1:1080:1080` likewise for the `docker run` line next to it. The
-> address prefix is the entire fix: `SOCKS_PORT` and `HTTP_PORT` stay as they are,
-> because they decide where psiphon listens inside the container, not who may reach
-> it from outside. Delete the 8080 entry altogether if you have no use for the HTTP
-> proxy — an unpublished port cannot be exposed by mistake. Then verify rather than
-> assume, since this is the kind of edit that silently does not apply: `ss -tlnp |
-> grep -E '1080|8080'` must show `127.0.0.1`, never `0.0.0.0` or `[::]`.
+> The address prefix is the entire protection: `SOCKS_PORT` and `HTTP_PORT` decide
+> where psiphon listens inside the container, not who may reach it from outside.
+> Leave the 8080 line out if you have no use for the HTTP proxy — an unpublished
+> port cannot be exposed by mistake. Then verify rather than assume: `ss -tlnp |
+> grep -E '1080|8080'` must show `127.0.0.1` (or the address you chose), never
+> `0.0.0.0` or `[::]`.
 
 ## Links
 
