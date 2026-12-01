@@ -1148,7 +1148,9 @@ status() {
   if [ "${IMPERSONATE:-0}" = 1 ]; then
     echo "captcha   : watched — Gemini's page and message go as a browser's (curl-impersonate $(cat /opt/@P@/curl-impersonate/VERSION 2>/dev/null || echo 'MISSING'))"
   fi
-  echo -n "gemini    : "; /usr/local/sbin/@P@-gemini-check
+  # Its exit status is a verdict, not a failure of status: the installer runs status
+  # under set -e, and an inconclusive check (2) ended it before the outbounds.
+  echo -n "gemini    : "; /usr/local/sbin/@P@-gemini-check || true
 }
 
 case "${1:-status}" in
