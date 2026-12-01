@@ -439,11 +439,10 @@ Six rotation triggers, in order of how certain they are, and a seventh with
    up to two hours more. A refused exit stays refused. An answer that is neither a
    reply nor a refusal is logged as inconclusive and never rotates.
 7. **Google captcha** — only with `--impersonate`. The page the Gemini check fetches
-   anyway goes with a browser's TLS handshake, and if `StreamGenerate` hits `/sorry`,
-   `StreamGenerate` is probed once with `curl-impersonate` too; a `302` redirect to
+   anyway goes with a browser's TLS handshake, and a redirect to
    `www.google.com/sorry` rotates at once — see
    [A captcha that cannot be solved](#a-captcha-that-cannot-be-solved). No request is
-   added on clean exits.
+   added.
 
 Only a slow tunnel waits for a second failure in a row. Every other trigger is decisive:
 one failure rotates at once, because those do not pass by themselves. Across four
@@ -693,12 +692,10 @@ that exit right after it came up, so the exit was flagged while in use.
 `--impersonate` installs [curl-impersonate](https://github.com/lexiforest/curl-impersonate),
 its latest release, and the Gemini check fetches its page with the newest Chrome it
 knows. A redirect to `/sorry` is exit status 3, and the watchdog rotates at once. No
-request is added on clean exits: it is the page the check fetches anyway, only the
-handshake differs. The message itself (`StreamGenerate`) is still sent by plain curl;
-when Google sends it to `/sorry`, without `--impersonate` it is still logged as
-`inconclusive (StreamGenerate sent to /sorry)` and never rotates, while with
-`--impersonate` `StreamGenerate` is probed once with `curl-impersonate` too so a browser
-`302` to `/sorry` rotates as well (`exit 3`).
+request is added: it is the page the check fetches anyway, only the handshake differs.
+The message itself is still sent by plain curl, so a message Google sends to `/sorry`
+is logged as `inconclusive (StreamGenerate sent to /sorry)` and never rotates: a captcha
+for curl's handshake says nothing about what a browser gets on the exit.
 
 Leave it off where all of Google goes through the tunnel, as by default. There
 `www.google.com` leaves from the same exit and the captcha can be solved — in one test
