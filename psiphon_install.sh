@@ -544,8 +544,9 @@ BULK_TEST_MB=$BULK_TEST_MB
 # connections. Separate instances split a heavy load better. 1 = Psiphon's own default,
 # one tunnel.
 TUNNEL_POOL_SIZE=$TUNNEL_POOL
-# 1: the Gemini check fetches its page with curl-impersonate, installed by --impersonate
-# in /opt/$P/curl-impersonate, so the request carries a browser's TLS handshake. Google
+# 1: the Gemini check fetches its page with curl-impersonate (installed by --impersonate
+# in /opt/$P/curl-impersonate) so the request carries a browser's TLS handshake. If
+# StreamGenerate still hits /sorry, it is probed once with curl-impersonate too. Google
 # can flag an exit for browsers alone: Gemini then sends them to a captcha on
 # www.google.com, and where that host does not leave through this tunnel the captcha
 # cannot be solved. A redirect to it rotates at once. 0: plain curl, which that flag
@@ -757,7 +758,10 @@ put "/usr/local/sbin/$P-gemini-check" <<'GEM'
 # knows. Google can flag an exit for browsers alone: on one such exit, measured within
 # a few minutes, every browser handshake (Chrome, Firefox, Safari) was redirected to the
 # captcha, with or without a browser's headers, while plain curl got the page, with or
-# without them — the handshake decides. The message itself still goes by plain curl.
+# without them — the handshake decides. The message keepalive call still goes by plain
+# curl; when it hits /sorry with IMPERSONATE=1, StreamGenerate is probed once with
+# curl-impersonate too, since Google can serve /app 200 and still redirect browser
+# handshakes on StreamGenerate to /sorry.
 #
 #   --direct  probe from this host's own address instead of through the tunnel, to
 #             tell a burned exit apart from a refusal that follows the whole host.
@@ -813,22 +817,39 @@ while ! grep -q message-done "$d/w" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 2; 
 # 1060 decides first: a held answer can open with a frame that is not a reply. Served
 # means a reply that names the place; 1096 trails every logged-out reply and says
 # nothing. The code opens the error's array: once a bare [1060], now [1060,null,"…"].
-errs="$(grep -oE 'BardErrorInfo",\[[0-9]+' "$d/out" 2>/dev/null | grep -oE '[0-9]+' | sort -u | tr '\n' ' ')"
-case " $errs " in
-  *" 1060 "*) echo "REFUSED — Gemini declines this exit (error 1060, no reply)$note"; exit 1 ;;
-esac
-where="$(grep -oE '\\"[^"\\]+\\",\\"SWML_DESCRIPTION' "$d/out" 2>/dev/null | head -1 | cut -d'"' -f2 | tr -d '\\')"
-[ -n "$where" ] && { echo "ok — Gemini replies, and places this exit in $where$note"; exit 0; }
-if grep -q '"wrb.fr",null,"\[' "$d/out" 2>/dev/null; then
-  echo "inconclusive (an answer without a place${errs:+, error ${errs% }})$note"; exit 2
-fi
-# A message Google sends to its captcha gets a 302 page in place of an answer. Told apart
-# from silence in the journal, but never a rotation: the message goes by plain curl, and
-# a captcha for curl's handshake says nothing about what a browser gets on this exit.
+LAST_ERRS=""
+judge_out() {
+  local f="$1" errs where
+  errs="$(grep -oE 'BardErrorInfo",\[[0-9]+' "$f" 2>/dev/null | grep -oE '[0-9]+' | sort -u | tr '\n' ' ')"
+  case " $errs " in
+    *" 1060 "*) echo "REFUSED — Gemini declines this exit (error 1060, no reply)$note"; exit 1 ;;
+  esac
+  where="$(grep -oE '\\"[^"\\]+\\",\\"SWML_DESCRIPTION' "$f" 2>/dev/null | head -1 | cut -d'"' -f2 | tr -d '\\')"
+  [ -n "$where" ] && { echo "ok — Gemini replies, and places this exit in $where$note"; exit 0; }
+  if grep -q '"wrb.fr",null,"\[' "$f" 2>/dev/null; then
+    echo "inconclusive (an answer without a place${errs:+, error ${errs% }})$note"; exit 2
+  fi
+  LAST_ERRS="$errs"
+}
+judge_out "$d/out"
+# A message Google sends to its captcha gets a 302 page in place of an answer. With
+# IMPERSONATE=0 it stays logged as inconclusive and never rotates. With IMPERSONATE=1,
+# StreamGenerate is probed once with curl-impersonate: if a browser handshake gets 302
+# to /sorry/ there as well, rotate (exit 3).
 if grep -qiE 'https://[^/"]*google\.[a-z.]+/sorry/' "$d/out" 2>/dev/null; then
+  if [ "$imp" = 1 ]; then
+    scode="$("${G[@]}" "${H[@]}" --max-time 30 -o "$d/out2" -D "$d/head2" -w '%{http_code}' \
+      --data-urlencode 'f.req=[null,"[[\"hi\"],null,null]"]' \
+      "$U?bl=${bl}&f.sid=${sid}&hl=en&_reqid=$(( RANDOM * 10 + 100000 ))&rt=c" 2>/dev/null || true)"
+    if [ "$scode" = 302 ] &&
+       grep -qiE '^location: *https://[^/]*google\.[a-z.]+/sorry/' "$d/head2" 2>/dev/null; then
+      echo "CAPTCHA — Google sends a browser on this exit to /sorry (StreamGenerate)"; exit 3
+    fi
+    [ -r "$d/out2" ] && judge_out "$d/out2"
+  fi
   echo "inconclusive (StreamGenerate sent to /sorry)$note"; exit 2
 fi
-echo "inconclusive (no reply${errs:+, error ${errs% }})$note"; exit 2
+echo "inconclusive (no reply${LAST_ERRS:+, error ${LAST_ERRS% }})$note"; exit 2
 GEM
 chmod 755 "/usr/local/sbin/$P-gemini-check"
 
