@@ -18,11 +18,14 @@
 #                                               10.9.N.2, and the rule that routes it
 #   /usr/local/sbin/vps-psiphon-watchdog        liveness + burned-exit detector
 #   /usr/local/sbin/vps-psiphon-gemini-check    asks Gemini itself whether it serves the exit
+#   /usr/local/sbin/vps-psiphon-youtube-check   with --impersonate-youtube: asks YouTube
+#                                               whether a browser is sent to its captcha
 #   /usr/local/sbin/vps-psiphon-advance-region  walks REGION_POOL on each rotation
 #   /usr/local/sbin/vps-psiphon                 management CLI
 #   /etc/systemd/system/vps-psiphon.service, vps-psiphon-watchdog.{service,timer}
 #   /opt/vps-psiphon/config                     psiphon's own config and server list
-#   /opt/vps-psiphon/curl-impersonate           with --impersonate: a browser build of curl
+#   /opt/vps-psiphon/curl-impersonate           with --impersonate-youtube or
+#                                               --impersonate-gemini: a browser build of curl
 #   /var/log/vps-psiphon-watchdog.log           watchdog journal
 #   /var/lib/vps-psiphon-watchdog.state         watchdog counters
 #   /var/lib/vps-psiphon-watchdog.seen          the last tunnel the watchdog logged
@@ -31,7 +34,7 @@
 # container, the image and itself.
 set -euo pipefail
 
-VERSION=1.4
+VERSION=1.5
 IMAGE="${IMAGE:-swarupsengupta2007/psiphon:latest}"
 INSTANCE=1
 # Chosen after preflight: the default address exists only once docker is running.
@@ -48,7 +51,8 @@ DENY_REGIONS_DEFAULT="RU BY IR SY CU KP CN VE"
 DENY_REGIONS=""; DENY_REGIONS_SET=0
 BULK_TEST_MB=""; BULK_TEST_SET=0
 TUNNEL_POOL=""; TUNNEL_POOL_SET=0
-IMPERSONATE=0; IMPERSONATE_SET=0
+IMPERSONATE_YOUTUBE=0; IMPERSONATE_YOUTUBE_SET=0
+IMPERSONATE_GEMINI=0; IMPERSONATE_GEMINI_SET=0
 
 # Ports asked for explicitly are honoured or refused, never silently moved.
 SOCKS_PORT_SET=0
@@ -91,14 +95,24 @@ psiphon_install.sh $VERSION [options]
                        over them, so one user may leave from several addresses at
                        once. To split a heavy load, prefer --instance. Remembered
                        across reinstalls.
-  --impersonate        install curl-impersonate and let the Gemini check send its
+  --impersonate-youtube
+                       install curl-impersonate and let the watchdog open the page
+                       of a current YouTube video with a browser's TLS handshake.
+                       Google can send a browser on an exit to its captcha on
+                       www.google.com/sorry; a redirect there rotates at once.
+                       Remembered across reinstalls
+  --no-impersonate-youtube
+                       turn it off again
+  --impersonate-gemini install curl-impersonate and let the Gemini check send its
                        page request and its message with a browser's TLS
-                       handshake. Google can flag an exit
-                       for browsers alone and send them to a captcha; a redirect
-                       of the page to it then rotates at once. For a node whose Gemini leaves
-                       through this tunnel while www.google.com does not — there
-                       that captcha cannot be solved. Remembered across reinstalls
-  --no-impersonate     turn it off again and remove curl-impersonate
+                       handshake. Google can flag an exit for browsers alone and
+                       send them to a captcha; a redirect of the page to it then
+                       rotates at once. For a node whose Gemini leaves through
+                       this tunnel while www.google.com does not — there that
+                       captcha cannot be solved. Remembered across reinstalls
+  --no-impersonate-gemini
+                       turn it off again. curl-impersonate is removed once
+                       neither is on
   --bind ADDR          host address the SOCKS5 and HTTP proxies listen on. Default:
                        the docker0 gateway (usually 172.17.0.1), which both the
                        host and containers on the default bridge reach. It must be
@@ -135,8 +149,14 @@ while [ $# -gt 0 ]; do
     --tunnel-pool)
       case "${2:-}" in [1-9]|[12][0-9]|3[0-2]) ;; *) echo "--tunnel-pool takes a number from 1 to 32" >&2; exit 1 ;; esac
       TUNNEL_POOL="$2"; TUNNEL_POOL_SET=1; shift 2 ;;
-    --impersonate)    IMPERSONATE=1; IMPERSONATE_SET=1; shift ;;
-    --no-impersonate) IMPERSONATE=0; IMPERSONATE_SET=1; shift ;;
+    --impersonate-youtube)    IMPERSONATE_YOUTUBE=1; IMPERSONATE_YOUTUBE_SET=1; shift ;;
+    --no-impersonate-youtube) IMPERSONATE_YOUTUBE=0; IMPERSONATE_YOUTUBE_SET=1; shift ;;
+    --impersonate-gemini)     IMPERSONATE_GEMINI=1;  IMPERSONATE_GEMINI_SET=1;  shift ;;
+    --no-impersonate-gemini)  IMPERSONATE_GEMINI=0;  IMPERSONATE_GEMINI_SET=1;  shift ;;
+    --impersonate|--no-impersonate)
+      echo "$1 was split in 1.5: --impersonate-gemini does what --impersonate did," >&2
+      echo "--impersonate-youtube watches YouTube's captcha; --no-… turns each off" >&2
+      exit 1 ;;
     --bind)          BIND="${2:?}";          shift 2 ;;
     --bind-loopback) BIND=127.0.0.1;         shift   ;;
     --image)         IMAGE="${2:?}";         shift 2 ;;
@@ -298,8 +318,14 @@ if [ -r "$ENVF" ]; then
   if [ "$PUBLISH_HTTP_SET" = 0 ]; then
     V="$(sed -n 's/^PUBLISH_HTTP=//p' "$ENVF" | head -1)"; [ -n "$V" ] && PUBLISH_HTTP="$V"
   fi
-  if [ "$IMPERSONATE_SET" = 0 ]; then
-    V="$(sed -n 's/^IMPERSONATE=//p' "$ENVF" | head -1)"; [ -n "$V" ] && IMPERSONATE="$V"
+  if [ "$IMPERSONATE_YOUTUBE_SET" = 0 ]; then
+    V="$(sed -n 's/^IMPERSONATE_YOUTUBE=//p' "$ENVF" | head -1)"; [ -n "$V" ] && IMPERSONATE_YOUTUBE="$V"
+  fi
+  if [ "$IMPERSONATE_GEMINI_SET" = 0 ]; then
+    V="$(sed -n 's/^IMPERSONATE_GEMINI=//p' "$ENVF" | head -1)"
+    # Before 1.5 one switch, IMPERSONATE, did what IMPERSONATE_GEMINI does now.
+    [ -n "$V" ] || V="$(sed -n 's/^IMPERSONATE=//p' "$ENVF" | head -1)"
+    [ -n "$V" ] && IMPERSONATE_GEMINI="$V"
   fi
 fi
 
@@ -373,8 +399,8 @@ if [ "$PUBLISH_HTTP" = 1 ]; then HTTP_DESC="$BIND:$HTTP_PORT"; else HTTP_DESC="o
 say "vps-psiphon $VERSION  image=$IMAGE  egress=${EGRESS_REGION:-auto}  device=$DEVICE_REGION  socks=$BIND:$SOCKS_PORT  http=$HTTP_DESC  packet=$TUN_DEV $TUN_ADDR"
 
 # --------------------------------------------------------- curl-impersonate --
-# With --impersonate the Gemini check sends its page request and its message with a
-# browser's TLS handshake.
+# With --impersonate-gemini the Gemini check sends its page request and its message with a
+# browser's TLS handshake; with --impersonate-youtube the YouTube check opens its pages so.
 # The build is the latest release of lexiforest/curl-impersonate, checked against the
 # sha256 digest GitHub publishes for the asset. Both are read from github.com, not from
 # the API: the API's anonymous limit is 60 requests an hour per address, and an exit
@@ -412,7 +438,7 @@ ci_fetch() {
     rm -rf "$tmp"; echo "$asset does not match its sha256"; return 1
   fi
   mkdir "$tmp/x"
-  # The Gemini check needs the binary and one curl_chromeN wrapper, the newest of which it runs.
+  # The checks need the binary and one curl_chromeN wrapper, the newest of which they run.
   if ! tar -xzf "$tmp/$asset" -C "$tmp/x" || ! "$tmp/x/curl-impersonate" --version >/dev/null 2>&1 ||
      [ -z "$(ls "$tmp/x" | grep -E '^curl_chrome[0-9]+$' | head -1)" ]; then
     rm -rf "$tmp"; echo "$asset holds no working curl-impersonate with a Chrome profile"; return 1
@@ -467,7 +493,7 @@ impersonate_install() {
   fi
   echo "$why; the pinned $CI_PIN failed too: $out"; return 1
 }
-if [ "$IMPERSONATE" = 1 ]; then
+if [ "$IMPERSONATE_YOUTUBE" = 1 ] || [ "$IMPERSONATE_GEMINI" = 1 ]; then
   say "fetching curl-impersonate"
   if CI_MSG="$(impersonate_install)"; then
     say "curl-impersonate $CI_MSG"
@@ -475,12 +501,12 @@ if [ "$IMPERSONATE" = 1 ]; then
     say "!! curl-impersonate: $CI_MSG — keeping the installed $(cat "$CI_DIR/VERSION" 2>/dev/null || echo build)"
   else
     die "curl-impersonate: $CI_MSG.
-       --impersonate needs it, so nothing was installed. Re-run later, or run
-       without --impersonate."
+       --impersonate-youtube and --impersonate-gemini need it, so nothing was
+       installed. Re-run later, or run without them."
   fi
 elif [ -e "$CI_DIR" ]; then
   rm -rf "${CI_DIR:?}"
-  say "curl-impersonate removed: --impersonate is off"
+  say "curl-impersonate removed: neither --impersonate-youtube nor --impersonate-gemini is on"
 fi
 
 # ------------------------------------------------------------------ install --
@@ -599,15 +625,19 @@ BULK_TEST_MB=$BULK_TEST_MB
 # connections. Separate instances split a heavy load better. 1 = Psiphon's own default,
 # one tunnel.
 TUNNEL_POOL_SIZE=$TUNNEL_POOL
-# 1: the Gemini check sends its page request and its message with curl-impersonate,
-# installed by --impersonate in /opt/$P/curl-impersonate, so both carry a browser's TLS
-# handshake. Google can flag an exit for browsers alone: Gemini then sends them to a
-# captcha on www.google.com, and where that host does not leave through this tunnel the
-# captcha cannot be solved. A redirect of the page to it rotates at once; of the
-# anonymous message alone, it is only logged. 0: plain curl, which that flag
-# lets through. Set it with --impersonate or --no-impersonate, which also install or
-# remove the build.
-IMPERSONATE=$IMPERSONATE
+# 1: the watchdog opens the page of a current YouTube video with curl-impersonate,
+# installed in /opt/$P/curl-impersonate, so it carries a browser's TLS handshake, and
+# rotates at once if Google sends it to its captcha on www.google.com/sorry. 0: YouTube's
+# captcha is not watched. Set it with --impersonate-youtube or --no-impersonate-youtube.
+IMPERSONATE_YOUTUBE=$IMPERSONATE_YOUTUBE
+# 1: the Gemini check sends its page request and its message with curl-impersonate, so
+# both carry a browser's TLS handshake. Google can flag an exit for browsers alone:
+# Gemini then sends them to a captcha on www.google.com, and where that host does not
+# leave through this tunnel the captcha cannot be solved. A redirect of the page to it
+# rotates at once; of the anonymous message alone, it is only logged. 0: plain curl,
+# which that flag lets through. Set it with --impersonate-gemini or
+# --no-impersonate-gemini. curl-impersonate is installed while either of the two is on.
+IMPERSONATE_GEMINI=$IMPERSONATE_GEMINI
 EOF
 chmod 600 "$ENVF"
 
@@ -773,18 +803,20 @@ put "/usr/local/sbin/$P-gemini-check" <<'GEM'
 #   exit 0  ok            Gemini replied; the line names the place it puts us in
 #   exit 1  REFUSED       error 1060: Gemini declines this address
 #   exit 2  inconclusive  anything else — never grounds for a rotation
-#   exit 3  CAPTCHA       with IMPERSONATE=1 only: Google sends a browser opening Gemini's
-#                         page on this exit to its captcha on www.google.com/sorry
+#   exit 3  CAPTCHA       with IMPERSONATE_GEMINI=1 only: Google sends a browser opening
+#                         Gemini's page on this exit to its captcha on www.google.com/sorry
 #   exit 4  DENIED        the message went to the captcha, so Gemini's verdict is out of
 #                         sight, and Google Search places this exit in DENY_REGIONS
+#   exit 5  ERROR         IMPERSONATE_GEMINI=1, but curl-impersonate is missing — a broken
+#                         install, not a verdict; nothing is asked
 # Logged out: the page is fetched for its session fields and cookies, then one message
 # is sent and its answer awaited (two minutes at most). Both go by the packet path: it
 # leaves from the same exit as the SOCKS5, so Gemini judges the same address, and there
 # a silent connection is not cut, while through the SOCKS5 Psiphon's servers close it
 # after 30 s without a byte, and Gemini can take a minute or more to answer.
 #
-# With IMPERSONATE=1 the page and the message both go by curl-impersonate as the newest
-# Chrome it knows. Google can flag an exit for browsers alone: on one such exit, measured
+# With IMPERSONATE_GEMINI=1 the page and the message both go by curl-impersonate as the
+# newest Chrome it knows. Google can flag an exit for browsers alone: on one such exit, measured
 # within a few minutes, every browser handshake (Chrome, Firefox, Safari) was redirected
 # to the captcha, with or without a browser's headers, while plain curl got the page,
 # with or without them — the handshake decides. A redirect of the page is a CAPTCHA; a
@@ -804,15 +836,16 @@ trap 'rm -rf "$d"' EXIT
 C=(-s "${P[@]}" -A "$UA" -H 'Accept-Language: en-US,en;q=0.9' -b "$d/jar" -c "$d/jar")
 
 # The browser build sends its own coherent headers, so it gets no -A or -H of ours.
-G=(curl "${C[@]}"); imp=0; note=""
-if [ "${IMPERSONATE:-0}" = 1 ]; then
+G=(curl "${C[@]}"); imp=0
+# The installer puts the build in place before it writes the flag, and stops if it
+# cannot. Without it a check would only look like one, so it is an error, not a fallback.
+if [ "${IMPERSONATE_GEMINI:-0}" = 1 ]; then
   ci=/opt/@P@/curl-impersonate
   n="$(ls "$ci" 2>/dev/null | sed -n 's/^curl_chrome\([0-9][0-9]*\)$/\1/p' | sort -n | tail -1)"
-  if [ -n "$n" ] && [ -x "$ci/curl-impersonate" ]; then
-    G=("$ci/curl_chrome$n" -s "${P[@]}" -b "$d/jar" -c "$d/jar"); imp=1
-  else
-    note=" (impersonate is on, but no curl-impersonate build is installed: the check went by plain curl)"
+  if [ -z "$n" ] || [ ! -x "$ci/curl-impersonate" ]; then
+    echo "ERROR — impersonate-gemini is on, but no curl-impersonate build is in $ci: re-run the installer"; exit 5
   fi
+  G=("$ci/curl_chrome$n" -s "${P[@]}" -b "$d/jar" -c "$d/jar"); imp=1
 fi
 
 code="$("${G[@]}" --max-time 30 -o "$d/app" -D "$d/head" -w '%{http_code}' https://gemini.google.com/app 2>/dev/null || true)"
@@ -823,7 +856,7 @@ fi
 bl="$(grep -oE '"cfb2h":"[^"]+"' "$d/app" 2>/dev/null | head -1 | cut -d'"' -f4)"
 sid="$(grep -oE '"FdrFJe":"[^"]+"' "$d/app" 2>/dev/null | head -1 | cut -d'"' -f4)"
 if [ -z "$bl" ] || [ -z "$sid" ]; then
-  echo "inconclusive (page answered ${code:-nothing}, without the session fields)$note"; exit 2
+  echo "inconclusive (page answered ${code:-nothing}, without the session fields)"; exit 2
 fi
 
 U='https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate'
@@ -844,9 +877,9 @@ sorry_verdict() {
   sc="$("${G[@]}" --max-time 25 'https://www.google.com/?hl=en' 2>/dev/null \
         | grep -oE '<html[^>]* lang="[a-z]{2,3}-[A-Z]{2}"' | head -1 | grep -oE '[A-Z]{2}"$' | tr -d '"')"
   case " ${DENY_REGIONS:-} " in
-    *" ${sc:-none} "*) echo "DENIED — $1, and Google Search places this exit in $sc$note"; exit 4 ;;
+    *" ${sc:-none} "*) echo "DENIED — $1, and Google Search places this exit in $sc"; exit 4 ;;
   esac
-  echo "inconclusive ($1; Google Search: ${sc:-no country})$note"; exit 2
+  echo "inconclusive ($1; Google Search: ${sc:-no country})"; exit 2
 }
 
 # Gemini can take a minute or more to answer. Through the packet path the connection may
@@ -856,7 +889,7 @@ mcode="$("${G[@]}" "${H[@]}" --max-time 120 -o "$d/out" -D "$d/mhead" -w '%{http
   --data-urlencode 'f.req=[null,"[[\"hi\"],null,null]"]' \
   "$U?bl=${bl}&f.sid=${sid}&hl=en&_reqid=$(( RANDOM * 10 + 100000 ))&rt=c" 2>/dev/null || true)"
 # A browser's message sent to the captcha does not rotate by itself; only the Search
-# country in sorry_verdict above can decide it. --impersonate exists
+# country in sorry_verdict above can decide it. --impersonate-gemini exists
 # for the captcha on the page: there Gemini sends a browser to /sorry before anything
 # else, and in a split route, where www.google.com leaves from another address, that
 # captcha cannot be solved — it locked users out of Gemini. The
@@ -875,23 +908,80 @@ fi
 # nothing. The code opens the error's array: once a bare [1060], now [1060,null,"…"].
 errs="$(grep -oE 'BardErrorInfo",\[[0-9]+' "$d/out" 2>/dev/null | grep -oE '[0-9]+' | sort -u | tr '\n' ' ')"
 case " $errs " in
-  *" 1060 "*) echo "REFUSED — Gemini declines this exit (error 1060, no reply)$note"; exit 1 ;;
+  *" 1060 "*) echo "REFUSED — Gemini declines this exit (error 1060, no reply)"; exit 1 ;;
 esac
 where="$(grep -oE '\\"[^"\\]+\\",\\"SWML_DESCRIPTION' "$d/out" 2>/dev/null | head -1 | cut -d'"' -f2 | tr -d '\\')"
-[ -n "$where" ] && { echo "ok — Gemini replies, and places this exit in $where$note"; exit 0; }
+[ -n "$where" ] && { echo "ok — Gemini replies, and places this exit in $where"; exit 0; }
 if grep -q '"wrb.fr",null,"\[' "$d/out" 2>/dev/null; then
-  echo "inconclusive (an answer without a place${errs:+, error ${errs% }})$note"; exit 2
+  echo "inconclusive (an answer without a place${errs:+, error ${errs% }})"; exit 2
 fi
 # A message Google sends to its captcha gets a 302 page in place of an answer. Without
-# IMPERSONATE it went by plain curl, and a captcha for curl's handshake says nothing about
+# IMPERSONATE_GEMINI it went by plain curl, and a captcha for curl's handshake says nothing about
 # what a browser gets on this exit: told apart from silence in the journal, and decided
 # only by the Search country in sorry_verdict above.
 if grep -qiE 'https://[^/"]*google\.[a-z.]+/sorry/' "$d/out" 2>/dev/null; then
   sorry_verdict "StreamGenerate sent to /sorry"
 fi
-echo "inconclusive (no reply${errs:+, error ${errs% }})$note"; exit 2
+echo "inconclusive (no reply${errs:+, error ${errs% }})"; exit 2
 GEM
 chmod 755 "/usr/local/sbin/$P-gemini-check"
+
+# ---- youtube check ----------------------------------------------------------
+put "/usr/local/sbin/$P-youtube-check" <<'YTC'
+#!/usr/bin/env bash
+# Asks YouTube whether a browser on this exit is sent to Google's captcha, and prints one
+# line:
+#   exit 0  ok            a browser gets the page of a current video
+#   exit 2  inconclusive  anything else — never grounds for a rotation
+#   exit 3  CAPTCHA       a browser opening a current video on this exit is sent to the
+#                         captcha on www.google.com/sorry
+#   exit 5  ERROR         curl-impersonate is missing — a broken install, not a verdict;
+#                         nothing is asked
+# The watchdog runs it with IMPERSONATE_YOUTUBE=1 only. Both requests go by curl-impersonate
+# as the newest Chrome it knows, through the SOCKS5, like the watchdog's YouTube page.
+#
+# The video is the newest one on YouTube's own channel, read from the channel's feed at
+# every run (about 17 KB). On one exit, asked five times over seven minutes, the page of
+# a current video went to the captcha every time — for plain curl too — while the page
+# of the oldest video on YouTube, asked four times in between, kept loading: a fixed old
+# video would miss it. Only the response head of the video's page is read. A page that
+# says "Sign in to confirm you're not a bot" is not the captcha and judges nothing: for a
+# visitor without an account it showed on nearly every exit measured.
+set -uo pipefail
+[ -r /etc/default/@P@ ] && . /etc/default/@P@
+S=(--socks5-hostname "${BIND:-127.0.0.1}:${SOCKS_PORT:-1080}")
+ci=/opt/@P@/curl-impersonate
+n="$(ls "$ci" 2>/dev/null | sed -n 's/^curl_chrome\([0-9][0-9]*\)$/\1/p' | sort -n | tail -1)"
+if [ -z "$n" ] || [ ! -x "$ci/curl-impersonate" ]; then
+  echo "ERROR — no curl-impersonate build is in $ci: re-run the installer"; exit 5
+fi
+G=("$ci/curl_chrome$n" -s "${S[@]}")
+d="$(mktemp -d)" || { echo "inconclusive (no temp dir)"; exit 2; }
+trap 'rm -rf "$d"' EXIT
+SORRY='^location: *https://[^/]*(google\.[a-z.]+|youtube\.com)/sorry/'
+
+"${G[@]}" --max-time 20 -D "$d/fhead" -o "$d/feed" \
+  'https://www.youtube.com/feeds/videos.xml?channel_id=UCBR8-60-B28hp2BmDPdntcQ' 2>/dev/null
+if grep -qiE "$SORRY" "$d/fhead" 2>/dev/null; then
+  echo "CAPTCHA — Google sends a browser on this exit to /sorry (YouTube's feed)"; exit 3
+fi
+id="$(grep -oE '<yt:videoId>[A-Za-z0-9_-]{11}<' "$d/feed" 2>/dev/null | head -1 | cut -c13-23)"
+if [ -z "$id" ]; then
+  fc="$(sed -n '1s/^HTTP[^ ]* \([0-9]*\).*/\1/p' "$d/fhead" 2>/dev/null)"
+  echo "inconclusive (the feed answered ${fc:-nothing}, without a video)"; exit 2
+fi
+
+# Its body is cut after the first byte: only the response head decides.
+"${G[@]}" --max-time 20 -D "$d/whead" -o - "https://www.youtube.com/watch?v=$id" 2>/dev/null \
+  | head -c 1 >/dev/null
+if grep -qiE "$SORRY" "$d/whead" 2>/dev/null; then
+  echo "CAPTCHA — Google sends a browser opening a current video on this exit to /sorry"; exit 3
+fi
+vc="$(sed -n '1s/^HTTP[^ ]* \([0-9]*\).*/\1/p' "$d/whead" 2>/dev/null)"
+[ "$vc" = 200 ] && { echo "ok — a browser gets the page of a current video"; exit 0; }
+echo "inconclusive (the video page answered ${vc:-nothing})"; exit 2
+YTC
+chmod 755 "/usr/local/sbin/$P-youtube-check"
 
 # ---- watchdog ---------------------------------------------------------------
 put "/usr/local/sbin/$P-watchdog" <<'WD'
@@ -916,14 +1006,18 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 #   6. Gemini refuses    — asked at every check, like everything above; Gemini keeps a
 #      geo-check of its own, and its answer about an exit can change while the tunnel
 #      lasts. Error 1060 rotates at once, without waiting for a second failure.
-#   7. Google captcha    — with IMPERSONATE=1 only: the Gemini check's page, fetched with
-#      a browser's handshake, is redirected to www.google.com/sorry. Where that host
-#      leaves from another address, the captcha cannot be solved, so it rotates at once.
-#      No request is added: it is the page the Gemini check fetches anyway. Its message
-#      goes with the same handshake, but a redirect of the message alone is only logged.
+#   7. Gemini captcha    — with IMPERSONATE_GEMINI=1 only: the Gemini check's page,
+#      fetched with a browser's handshake, is redirected to www.google.com/sorry. Where
+#      that host leaves from another address, the captcha cannot be solved, so it rotates
+#      at once. No request is added: it is the page the Gemini check fetches anyway. Its
+#      message goes with the same handshake, but a redirect of the message alone is only
+#      logged.
 #   8. denied behind the captcha — the Gemini check's message is sent to /sorry, which
 #      hides Gemini's own verdict, and Google Search places the exit in DENY_REGIONS.
 #      Search is asked only then. Rotates at once.
+#   9. YouTube captcha   — with IMPERSONATE_YOUTUBE=1 only: the page of a current YouTube
+#      video, opened with a browser's handshake, is redirected to www.google.com/sorry.
+#      Rotates at once. Asked before Gemini: an exit it rotates is not asked further.
 # With a pool (TUNNEL_POOL_SIZE > 1) every probe rides whichever tunnel takes its
 # connection: a bad tunnel is caught when a probe lands on it, SOCKS is dead only when
 # every tunnel is, and a rotation restarts the whole pool.
@@ -934,6 +1028,18 @@ STATE=/var/lib/@P@-watchdog.state
 S=(--socks5-hostname "${BIND:-127.0.0.1}:${SOCKS_PORT}")
 touch "$LOG" 2>/dev/null
 log() { printf '%s %s\n' "$(date -Is)" "$*" >> "$LOG"; }
+
+# A switched-on impersonation without its build is a broken install. The installer never
+# leaves one, so nothing here works around it: the watchdog stops, judges and rotates
+# nothing, and its unit fails until the installer is run again.
+if [ "${IMPERSONATE_YOUTUBE:-0}" = 1 ] || [ "${IMPERSONATE_GEMINI:-0}" = 1 ]; then
+  ci=/opt/@P@/curl-impersonate
+  if [ ! -x "$ci/curl-impersonate" ] || ! ls "$ci" 2>/dev/null | grep -qE '^curl_chrome[0-9]+$'; then
+    log "ERROR: impersonation is on, but no curl-impersonate build is in $ci — the watchdog does nothing until the installer is run again"
+    echo "ERROR: no curl-impersonate build in $ci — re-run the installer" >&2
+    exit 1
+  fi
+fi
 
 # Every tunnel the client brings up, with its protocol: after a rotation, after the
 # client's own reconnect inside a running container, after any restart. The client
@@ -1058,6 +1164,17 @@ case "$reason" in
   socks-dead*|stalled-tunnel*|denied-country*|country-mismatch*) decisive=1 ;;
 esac
 
+# YouTube's captcha, with IMPERSONATE_YOUTUBE=1, is asked at every check, before Gemini.
+# A tunnel already failing decisively is rotated anyway, so it is not asked.
+if [ "${IMPERSONATE_YOUTUBE:-0}" = 1 ] && [ "$alive" = 1 ] && [ "$decisive" = 0 ]; then
+  yt="$(/usr/local/sbin/@P@-youtube-check)"; yrc=$?
+  log "youtube: $yt"
+  if [ "$yrc" = 3 ]; then
+    decisive=1
+    reason="youtube-captcha (a browser opening a YouTube video on this exit is sent to /sorry — decisive)${reason:+; also $reason}"
+  fi
+fi
+
 # Gemini is asked at every check: its answer about an exit can change while the tunnel
 # lasts. A tunnel already failing decisively is rotated anyway, so it is not asked.
 if [ "$alive" = 1 ] && [ "$decisive" = 0 ]; then
@@ -1068,7 +1185,7 @@ if [ "$alive" = 1 ] && [ "$decisive" = 0 ]; then
     reason="gemini-refused (error 1060 — one refusal is decisive)${reason:+; also $reason}"
   elif [ "$grc" = 3 ]; then
     decisive=1
-    reason="google-captcha (a browser on this exit is sent to /sorry — decisive)${reason:+; also $reason}"
+    reason="gemini-captcha (a browser opening Gemini on this exit is sent to /sorry — decisive)${reason:+; also $reason}"
   elif [ "$grc" = 4 ]; then
     decisive=1
     reason="gemini-denied (its message is sent to /sorry and Google Search places the exit in a denied country — decisive)${reason:+; also $reason}"
@@ -1174,11 +1291,17 @@ status() {
   # Not folded into a default expansion: an apostrophe inside it opens a quote.
   [ -n "$gl_verdict" ] || gl_verdict="Google's own verdict about this exit"
   echo "country   : ${gl:-?}   ($gl_verdict)"
-  if [ "${IMPERSONATE:-0}" = 1 ]; then
-    echo "captcha   : watched — Gemini's page and message go as a browser's (curl-impersonate $(cat /opt/@P@/curl-impersonate/VERSION 2>/dev/null || echo 'MISSING'))"
+  local w=""
+  [ "${IMPERSONATE_YOUTUBE:-0}" = 1 ] && w="YouTube"
+  [ "${IMPERSONATE_GEMINI:-0}" = 1 ] && w="${w:+$w and }Gemini"
+  if [ -n "$w" ]; then
+    echo "captcha   : watched on $w — pages go as a browser's (curl-impersonate $(cat /opt/@P@/curl-impersonate/VERSION 2>/dev/null || echo 'MISSING'))"
   fi
-  # Its exit status is a verdict, not a failure of status: the installer runs status
+  # Their exit status is a verdict, not a failure of status: the installer runs status
   # under set -e, and an inconclusive check (2) ended it before the outbounds.
+  if [ "${IMPERSONATE_YOUTUBE:-0}" = 1 ]; then
+    echo -n "youtube   : "; /usr/local/sbin/@P@-youtube-check || true
+  fi
   echo -n "gemini    : "; /usr/local/sbin/@P@-gemini-check || true
 }
 
@@ -1242,6 +1365,7 @@ case "${1:-status}" in
     rm -f /usr/local/sbin/@P@-run /usr/local/sbin/@P@-watchdog \
           /usr/local/sbin/@P@-prestart \
           /usr/local/sbin/@P@-advance-region /usr/local/sbin/@P@-gemini-check \
+          /usr/local/sbin/@P@-youtube-check \
           /etc/default/@P@ /var/lib/@P@-watchdog.state /var/lib/@P@-watchdog.seen \
           /var/log/@P@-watchdog.log /tmp/@P@.speed
     rm -rf /opt/@P@
@@ -1252,6 +1376,7 @@ case "${1:-status}" in
     for p in /usr/local/sbin/@P@ /usr/local/sbin/@P@-run \
              /usr/local/sbin/@P@-prestart \
              /usr/local/sbin/@P@-watchdog /usr/local/sbin/@P@-gemini-check \
+             /usr/local/sbin/@P@-youtube-check \
              /usr/local/sbin/@P@-advance-region /etc/default/@P@ \
              /etc/systemd/system/@P@.service \
              /etc/systemd/system/@P@-watchdog.service \

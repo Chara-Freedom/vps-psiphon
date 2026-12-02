@@ -88,8 +88,10 @@ interface.
 | `--deny-regions 'CC…'` | `RU BY IR SY CU KP CN VE` | countries the exit must never be in; checked first, in every mode. Empty disables it |
 | `--bulk-test-mb N` | 4 | size of the watchdog's throughput download, MB — about 35 GB a month at 4. `0` judges the YouTube page instead, at no extra traffic, for a host whose traffic is metered or scarce. Remembered across reinstalls |
 | `--tunnel-pool N` | 1 | legacy: tunnels this instance keeps at once, 1-32 (Psiphon's `TunnelPoolSize`) — see A pool of tunnels in one instance. Remembered across reinstalls |
-| `--impersonate` | off | install curl-impersonate and send the Gemini check's page request and message with a browser's TLS handshake, so that a captcha Google shows browsers opening Gemini's page on the exit is seen and rotates at once — for a node whose Gemini leaves through the tunnel while `www.google.com` does not; see A captcha that cannot be solved. Remembered across reinstalls |
-| `--no-impersonate` | — | turn it off again and remove curl-impersonate |
+| `--impersonate-youtube` | off | install curl-impersonate and let the watchdog open the page of a current YouTube video with a browser's TLS handshake, so that Google's captcha on YouTube is seen and rotates at once; see The captcha on YouTube. Remembered across reinstalls |
+| `--no-impersonate-youtube` | — | turn it off again |
+| `--impersonate-gemini` | off | install curl-impersonate and send the Gemini check's page request and message with a browser's TLS handshake, so that a captcha Google shows browsers opening Gemini's page on the exit is seen and rotates at once — for a node whose Gemini leaves through the tunnel while `www.google.com` does not; see A captcha that cannot be solved. Until 1.5 this was `--impersonate`, and a reinstall keeps a stored one as this. Remembered across reinstalls |
+| `--no-impersonate-gemini` | — | turn it off again; curl-impersonate is removed once neither is on |
 | `--bind ADDR` | docker0 gateway | host address the proxies listen on; the first IPv4 address of its interface |
 | `--bind-loopback` | — | listen on `127.0.0.1` instead of the gateway |
 | `--image REF` | `swarupsengupta2007/psiphon:latest` | container image |
@@ -410,12 +412,13 @@ A second instance answers to `vps-psiphon-2`, with the same commands.
 | `/usr/local/sbin/vps-psiphon-run` | container launcher (`ExecStart`); at every start brings up the packet path and writes the ports, the listen interface, the window, the pool size, tactics off and the protocol list into Psiphon's config |
 | `/usr/local/sbin/vps-psiphon-watchdog` | liveness + unusable-exit detector |
 | `/usr/local/sbin/vps-psiphon-gemini-check` | asks Gemini itself whether it serves the exit |
+| `/usr/local/sbin/vps-psiphon-youtube-check` | asks YouTube whether a browser on the exit is sent to its captcha; the watchdog runs it with `--impersonate-youtube` only |
 | `/usr/local/sbin/vps-psiphon` | CLI |
 | `vps-psiphon.service` | container under systemd, `Restart=always` |
 | `vps-psiphon` device, `10.9.1.2/30` | the packet path: a tun device owned by the client's user, and a rule `from 10.9.1.2 lookup 5101` that routes into it |
 | `vps-psiphon-watchdog.timer` | check every 5 minutes |
 | `/opt/vps-psiphon/config` | Psiphon config (container volume) |
-| `/opt/vps-psiphon/curl-impersonate` | with `--impersonate` only: the latest curl-impersonate release, checked against its sha256 |
+| `/opt/vps-psiphon/curl-impersonate` | with `--impersonate-youtube` or `--impersonate-gemini` only: the latest curl-impersonate release, checked against its sha256 |
 | `/var/log/vps-psiphon-watchdog.log` | watchdog journal |
 | `/var/lib/vps-psiphon-watchdog.state` | watchdog counters |
 | `/var/lib/vps-psiphon-watchdog.seen` | the last tunnel the watchdog logged |
@@ -426,7 +429,8 @@ For instance N > 1, every name above carries `-N`: `/etc/default/vps-psiphon-2`,
 ## The watchdog
 
 Rotation triggers. Each rotates at the first failure except a slow tunnel, which waits for
-a second failure in a row; the seventh applies only with `--impersonate`:
+a second failure in a row; the seventh applies only with `--impersonate-gemini`, the
+ninth only with `--impersonate-youtube`:
 
 1. **tunnel dead** — SOCKS does not answer.
 2. **denied country** — Google places the exit in a sanctioned or Google-blocked
@@ -538,7 +542,7 @@ a second failure in a row; the seventh applies only with `--impersonate`:
    (`GEMINI_CHECK_SEC`, dropped from the settings by a reinstall), would have kept it
    up to two hours more. A refused exit stays refused. An answer that is neither a
    reply nor a refusal is logged as inconclusive and never rotates.
-7. **Google captcha** — only with `--impersonate`. The page the Gemini check fetches
+7. **Gemini captcha** — only with `--impersonate-gemini`. The page the Gemini check fetches
    anyway goes with a browser's TLS handshake, and a redirect to
    `www.google.com/sorry` rotates at once — see
    [A captcha that cannot be solved](#a-captcha-that-cannot-be-solved). No request is
@@ -548,6 +552,17 @@ a second failure in a row; the seventh applies only with `--impersonate`:
    then, the check reads the country Google Search places the exit in, and a country in
    `DENY_REGIONS` rotates at once — see
    [The captcha on the anonymous message](#the-captcha-on-the-anonymous-message).
+9. **YouTube captcha** — only with `--impersonate-youtube`. The page of a current
+   YouTube video, opened with a browser's TLS handshake, is redirected to
+   `www.google.com/sorry`; it rotates at once — see
+   [The captcha on YouTube](#the-captcha-on-youtube). Asked before Gemini, so an exit
+   it rotates is not asked further.
+
+With `--impersonate-youtube` or `--impersonate-gemini` on, curl-impersonate must be in
+place. The installer never leaves it missing: it puts the build in before anything else
+and stops if it cannot. Should it go missing all the same, the watchdog does not work
+around it: it logs an `ERROR`, judges and rotates nothing, and its unit fails until the
+installer is run again; the checks, run by hand or by `status`, print `ERROR` and exit 5.
 
 Only a slow tunnel waits for a second failure in a row. Every other trigger is decisive:
 one failure rotates at once, because those do not pass by themselves. Across four
@@ -758,7 +773,7 @@ vps-psiphon-gemini-check            # through the tunnel
 vps-psiphon-gemini-check --direct   # from the host's own address
 ```
 
-Exit status 0 means served, 1 refused, 2 inconclusive, with `--impersonate` 3 a captcha
+Exit status 0 means served, 1 refused, 2 inconclusive, with `--impersonate-gemini` 3 a captcha
 (next section), and 4 a denied country behind the captcha
 ([The captcha on the anonymous message](#the-captcha-on-the-anonymous-message)). The watchdog asks at every check and rotates on a refusal;
 `vps-psiphon status` asks as well. What tells an address problem apart from your
@@ -795,7 +810,7 @@ The handshake decides. Through the same exit `www.google.com`, search and YouTub
 served as usual; only Gemini redirected. A browser handshake had got the page through
 that exit right after it came up, so the exit was flagged while in use.
 
-`--impersonate` installs [curl-impersonate](https://github.com/lexiforest/curl-impersonate),
+`--impersonate-gemini` installs [curl-impersonate](https://github.com/lexiforest/curl-impersonate),
 its latest release, and the Gemini check sends its page request and its message with
 the newest Chrome it knows. A redirect of the page to `/sorry` is exit status 3, and the
 watchdog rotates at once. No request is added: they are the requests the check sends
@@ -804,14 +819,14 @@ anyway, only the handshake differs.
 A redirect of the message alone is logged —
 `inconclusive (the page passed; a browser's anonymous message was sent to /sorry)` — and
 never rotates. The check's message is anonymous, sent without an account, while the
-captcha `--impersonate` was built for is one that locked users out of Gemini. On one exit the
+captcha `--impersonate-gemini` was built for is one that locked users out of Gemini. On one exit the
 anonymous message went to `/sorry` on every check for hours, and Gemini kept serving
 its users through that exit all the while; that captcha has not been shown to reach a
-user. Until 1.4 the message went by plain curl even with `--impersonate`, which
+user. Until 1.4 the message went by plain curl even with the switch on, which
 a contributor, zeroo011, pointed out
 ([PR #6](https://github.com/Chara-Freedom/vps-psiphon/pull/6)): on five of the six
 exits where he tried it, a browser got the page and its anonymous message was sent to
-`/sorry`. Without `--impersonate` the message still goes by plain curl, and its
+`/sorry`. Without `--impersonate-gemini` the message still goes by plain curl, and its
 `/sorry` is logged as `inconclusive (StreamGenerate sent to /sorry)`: a captcha for
 curl's handshake says nothing about what a browser gets.
 
@@ -863,6 +878,40 @@ message meets the captcha, and only then, the check reads that attribute from
 bare `lang="en"`, as on US exits, names no country. Among the 37 exits above, Search read
 the Netherlands on every one it answered, the address the contributor had seen read
 `en-RU` included.
+
+### The captcha on YouTube
+
+YouTube has a captcha of its own: on a flagged exit the page of a video is redirected to
+`www.google.com/sorry`. Measured on 2026-12-02, each exit asked for the page of the
+newest video on YouTube's own channel:
+
+| Request | Exits | Video page redirected to `/sorry` |
+|---|---|---|
+| plain curl | 13 | 1 |
+| a browser's TLS handshake (curl-impersonate) | 13 | the same 1 |
+
+On that exit, asked five times over seven minutes, the page of the current video went to
+`/sorry` every time, while the page of the oldest video on YouTube, asked four times in
+between, kept loading — so the check takes a current video, not a fixed one. The YouTube
+front page answered on every exit. In the same hour a browser opening Gemini's page was
+sent to `/sorry` on each of 11 exits drawn in the US for seven tunnels within ten
+minutes, and on 2 of 6 other exits.
+
+`--impersonate-youtube` makes the watchdog look for it. At every check it reads the feed
+of YouTube's own channel (about 17 KB) for the newest video, opens that video's page with
+the newest Chrome curl-impersonate knows, through the SOCKS5, and reads only the response
+head. A redirect to `/sorry` — of the feed or of the video — is exit status 3, and the
+watchdog rotates at once; 0 is a page served, 2 anything else, which never rotates, and 5
+a missing curl-impersonate. A page saying "Sign in to confirm you're not a bot" is not
+the captcha and judges nothing: for a visitor without an account it showed for both kinds
+of request on 8 of 9 exits checked that day.
+
+```
+vps-psiphon-youtube-check
+```
+
+It is independent of `--impersonate-gemini`: either can be on alone, and both share one
+curl-impersonate build.
 
 ### AI Studio keeps a third one
 
