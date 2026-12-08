@@ -3,6 +3,10 @@
 #
 #   bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh)
 #
+# A run installs afresh, with the flags it is given and the defaults: it keeps nothing
+# from an earlier install. `vps-psiphon update [--force]` is what keeps: it runs the
+# latest release with --update, which takes every setting from the last install.
+#
 # The tunnel runs as a container on the host's network. One tunnel serves two paths to
 # xray: a SOCKS5 on a host-private address, and a packet path — a tun device xray sends
 # into by binding a connection to the device's address. Both leave from the same exit.
@@ -54,6 +58,8 @@ TUNNEL_POOL=""; TUNNEL_POOL_SET=0
 IMPERSONATE_YOUTUBE=0; IMPERSONATE_YOUTUBE_SET=0
 IMPERSONATE_GEMINI=0; IMPERSONATE_GEMINI_SET=0
 SEEK_GL_RU=0; SEEK_GL_RU_SET=0
+MIN_THROUGHPUT=""
+UPDATE=0
 
 # Ports asked for explicitly are honoured or refused, never silently moved.
 SOCKS_PORT_SET=0
@@ -63,6 +69,8 @@ PUBLISH_HTTP_SET=0
 usage() {
   cat <<U
 psiphon_install.sh $VERSION [options]
+A run installs afresh, with these flags and the defaults; it keeps nothing from an
+earlier install. To update and keep the settings: vps-psiphon update [--force].
   --region CC[,CC…]    egress country (ISO 3166-1 alpha-2). Empty = auto, the
                        fastest server in any country. Several, comma-separated,
                        form a POOL: every rotation advances to the next country,
@@ -81,46 +89,37 @@ psiphon_install.sh $VERSION [options]
   --http-port N        HTTP proxy port, default 8080. Nothing here consumes it,
                        so a taken default moves to the next free port; a port
                        you name explicitly is refused instead.
-  --no-http            do not run the HTTP proxy. Remembered across reinstalls
-  --http               run it after all — undoes a stored --no-http
+  --no-http            do not run the HTTP proxy
   --deny-regions 'CC…' countries the exit must never be in, space or comma
                        separated. Default: RU BY IR SY CU KP CN VE. Checked in
-                       every mode, before anything else. Empty disables it.
+                       every mode but --seek-gl-ru, before anything else. Empty
+                       disables it.
   --bulk-test-mb N     size of the watchdog's throughput download, MB, default 4:
                        about 35 GB a month through the tunnel. 0 judges the rate
                        of the YouTube page instead, at no extra traffic — for a
-                       host with metered or scarce traffic. Remembered across
-                       reinstalls.
+                       host with metered or scarce traffic.
   --tunnel-pool N      legacy: tunnels this instance keeps open at once, 1-32,
                        default 1 (Psiphon's TunnelPoolSize). New connections spread
                        over them, so one user may leave from several addresses at
-                       once. To split a heavy load, prefer --instance. Remembered
-                       across reinstalls.
+                       once. To split a heavy load, prefer --instance.
   --impersonate-youtube
                        install curl-impersonate and let the watchdog open the page
                        of a current YouTube video with a browser's TLS handshake.
                        Google can send a browser on an exit to its captcha on
                        www.google.com/sorry; a redirect there rotates at once.
-                       Remembered across reinstalls
-  --no-impersonate-youtube
-                       turn it off again
   --impersonate-gemini install curl-impersonate and let the Gemini check send its
                        page request and its message with a browser's TLS
                        handshake. Google can flag an exit for browsers alone and
                        send them to a captcha; a redirect of the page to it then
                        rotates at once. For a node whose Gemini leaves through
                        this tunnel while www.google.com does not — there that
-                       captcha cannot be solved. Remembered across reinstalls
-  --no-impersonate-gemini
-                       turn it off again. curl-impersonate is removed once
-                       neither is on
+                       captcha cannot be solved.
   --seek-gl-ru         look for an exit Google places in Russia ("GL":"RU") and
                        keep it: any other verdict rotates at once. For a tunnel
                        that carries YouTube alone — Gemini refuses such exits, so
                        it is not asked. Best with --impersonate-youtube, so that
                        an exit whose YouTube sends browsers to the captcha is
-                       rotated too. Remembered across reinstalls
-  --no-seek-gl-ru      turn it off again
+                       rotated too.
   --bind ADDR          host address the SOCKS5 and HTTP proxies listen on. Default:
                        the docker0 gateway (usually 172.17.0.1), which both the
                        host and containers on the default bridge reach. It must be
@@ -132,8 +131,11 @@ psiphon_install.sh $VERSION [options]
                        reachable from outside.
   --image REF          container image, default swarupsengupta2007/psiphon:latest
   --no-watchdog        run without the watchdog: its timer is stopped and disabled,
-                       on a reinstall too. Not remembered: a reinstall without it
-                       turns the watchdog on again
+                       on a reinstall too
+  --update             reinstall this instance with every setting its last install
+                       stored: the flags given then, the pool's current country and
+                       the values edited in /etc/default/vps-psiphon. What
+                       vps-psiphon update runs; takes no other flag but --instance
 U
 }
 
@@ -151,7 +153,6 @@ while [ $# -gt 0 ]; do
     --socks-port)    SOCKS_PORT="${2:?}"; SOCKS_PORT_SET=1; shift 2 ;;
     --http-port)     HTTP_PORT="${2:?}";  HTTP_PORT_SET=1;  shift 2 ;;
     --no-http)       PUBLISH_HTTP=0; PUBLISH_HTTP_SET=1; shift ;;
-    --http)          PUBLISH_HTTP=1; PUBLISH_HTTP_SET=1; shift ;;
     --deny-regions)
       DENY_REGIONS="$(printf '%s' "${2:-}" | tr ',' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')"
       DENY_REGIONS_SET=1; shift 2 ;;
@@ -162,11 +163,12 @@ while [ $# -gt 0 ]; do
       case "${2:-}" in [1-9]|[12][0-9]|3[0-2]) ;; *) echo "--tunnel-pool takes a number from 1 to 32" >&2; exit 1 ;; esac
       TUNNEL_POOL="$2"; TUNNEL_POOL_SET=1; shift 2 ;;
     --impersonate-youtube)    IMPERSONATE_YOUTUBE=1; IMPERSONATE_YOUTUBE_SET=1; shift ;;
-    --no-impersonate-youtube) IMPERSONATE_YOUTUBE=0; IMPERSONATE_YOUTUBE_SET=1; shift ;;
     --impersonate-gemini)     IMPERSONATE_GEMINI=1;  IMPERSONATE_GEMINI_SET=1;  shift ;;
-    --no-impersonate-gemini)  IMPERSONATE_GEMINI=0;  IMPERSONATE_GEMINI_SET=1;  shift ;;
     --seek-gl-ru)             SEEK_GL_RU=1;          SEEK_GL_RU_SET=1;          shift ;;
-    --no-seek-gl-ru)          SEEK_GL_RU=0;          SEEK_GL_RU_SET=1;          shift ;;
+    --http|--no-impersonate-youtube|--no-impersonate-gemini|--no-seek-gl-ru)
+      echo "$1 is gone in 1.6: a run installs afresh and keeps nothing, so leave out what" >&2
+      echo "you do not want. To keep the settings of the last install: vps-psiphon update" >&2
+      exit 1 ;;
     --impersonate|--no-impersonate)
       echo "$1 was split in 1.5: --impersonate-gemini does what --impersonate did," >&2
       echo "--impersonate-youtube watches YouTube's captcha; --no-… turns each off" >&2
@@ -175,6 +177,7 @@ while [ $# -gt 0 ]; do
     --bind-loopback) BIND=127.0.0.1;         shift   ;;
     --image)         IMAGE="${2:?}";         shift 2 ;;
     --no-watchdog)   WATCHDOG=0;             shift   ;;
+    --update)        UPDATE=1;               shift   ;;
     -h|--help)       usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage; exit 1 ;;
   esac
@@ -210,6 +213,46 @@ TUN_DEV="$P"
 TUN_ADDR="10.9.$INSTANCE.2"
 TUN_TABLE=$((5100 + INSTANCE))
 if [ "$INSTANCE" = 1 ]; then TUN_TAG=psiphon-tun; else TUN_TAG="psiphon-tun-$INSTANCE"; fi
+
+# ------------------------------------------------------------------- update --
+# --update reinstalls with every setting the last install of this instance stored: the
+# flags given then, the pool's current country, and the values edited in the env file
+# by hand. Anything else on the command line would be a second source of settings, so
+# nothing but --instance goes with it.
+if [ "$UPDATE" = 1 ]; then
+  OTHER="$(printf '%s\n' $SEEN_FLAGS | grep -vxE -- '--update|--instance|[0-9]+' | tr '\n' ' ' || true)"
+  [ -z "$OTHER" ] || die "--update keeps the stored settings and takes no other flag but --instance (given: $OTHER).
+       To change a setting, install afresh with the full set of flags."
+  [ -r "$ENVF" ] || die "--update: $ENVF is missing — instance $INSTANCE is not installed, so there is nothing to keep."
+  stored() { sed -n "s/^$1=//p" "$ENVF" | head -1 | tr -d "'"; }
+  V="$(stored IMAGE)";         [ -n "$V" ] && IMAGE="$V"
+  V="$(stored BIND)";          [ -n "$V" ] && BIND="$V"
+  V="$(stored SOCKS_PORT)";    [ -n "$V" ] && SOCKS_PORT="$V"
+  V="$(stored HTTP_PORT)";     [ -n "$V" ] && HTTP_PORT="$V"
+  V="$(stored PUBLISH_HTTP)";  [ -n "$V" ] && PUBLISH_HTTP="$V"
+  EGRESS_REGION="$(stored EGRESS_REGION)"
+  REGION_POOL="$(stored REGION_POOL)"
+  V="$(stored DEVICE_REGION)"; [ -n "$V" ] && DEVICE_REGION="$V"
+  # Set-or-not, not by value: a deliberately emptied deny-list stays empty.
+  if grep -q '^DENY_REGIONS=' "$ENVF"; then DENY_REGIONS="$(stored DENY_REGIONS)"; DENY_STORED=1; fi
+  BULK_TEST_MB="$(stored BULK_TEST_MB)"
+  # 8 was the default until it halved to 4; only a value set by hand is kept.
+  [ "$BULK_TEST_MB" = 8 ] && BULK_TEST_MB=""
+  TUNNEL_POOL="$(stored TUNNEL_POOL_SIZE)"
+  MIN_THROUGHPUT="$(stored MIN_THROUGHPUT_KBPS)"
+  V="$(stored IMPERSONATE_YOUTUBE)"; [ -n "$V" ] && IMPERSONATE_YOUTUBE="$V"
+  V="$(stored IMPERSONATE_GEMINI)"
+  # Before 1.5 one switch, IMPERSONATE, did what IMPERSONATE_GEMINI does now.
+  [ -n "$V" ] || V="$(stored IMPERSONATE)"
+  [ -n "$V" ] && IMPERSONATE_GEMINI="$V"
+  V="$(stored SEEK_GL_RU)";    [ -n "$V" ] && SEEK_GL_RU="$V"
+  # Before 1.6 the watchdog's switch was not stored; the timer's own state tells it.
+  V="$(stored WATCHDOG)"
+  if [ -z "$V" ]; then
+    if systemctl is-enabled --quiet "$P-watchdog.timer" 2>/dev/null; then V=1; else V=0; fi
+  fi
+  WATCHDOG="$V"
+fi
 
 # Writes stdin to $1 with @P@ replaced by the prefix. The scripts below stay in quoted
 # heredocs — nothing in them expands at install time — and only the prefix is filled in.
@@ -320,55 +363,27 @@ free_port() {
   return 1
 }
 
-# Ports and the HTTP decision settled on an earlier run survive a reinstall — otherwise
-# the HTTP port drifts one higher every run, and a reset SOCKS port leaves the panel's
-# outbound dialing nothing. An explicit flag always wins.
-if [ -r "$ENVF" ]; then
-  if [ "$SOCKS_PORT_SET" = 0 ]; then
-    V="$(sed -n 's/^SOCKS_PORT=//p' "$ENVF" | head -1)"; [ -n "$V" ] && SOCKS_PORT="$V"
-  fi
-  if [ "$HTTP_PORT_SET" = 0 ]; then
-    V="$(sed -n 's/^HTTP_PORT=//p' "$ENVF" | head -1)"; [ -n "$V" ] && HTTP_PORT="$V"
-  fi
-  if [ "$PUBLISH_HTTP_SET" = 0 ]; then
-    V="$(sed -n 's/^PUBLISH_HTTP=//p' "$ENVF" | head -1)"; [ -n "$V" ] && PUBLISH_HTTP="$V"
-  fi
-  if [ "$IMPERSONATE_YOUTUBE_SET" = 0 ]; then
-    V="$(sed -n 's/^IMPERSONATE_YOUTUBE=//p' "$ENVF" | head -1)"; [ -n "$V" ] && IMPERSONATE_YOUTUBE="$V"
-  fi
-  if [ "$IMPERSONATE_GEMINI_SET" = 0 ]; then
-    V="$(sed -n 's/^IMPERSONATE_GEMINI=//p' "$ENVF" | head -1)"
-    # Before 1.5 one switch, IMPERSONATE, did what IMPERSONATE_GEMINI does now.
-    [ -n "$V" ] || V="$(sed -n 's/^IMPERSONATE=//p' "$ENVF" | head -1)"
-    [ -n "$V" ] && IMPERSONATE_GEMINI="$V"
-  fi
-  if [ "$SEEK_GL_RU_SET" = 0 ]; then
-    V="$(sed -n 's/^SEEK_GL_RU=//p' "$ENVF" | head -1)"; [ -n "$V" ] && SEEK_GL_RU="$V"
-  fi
-fi
-
 # ------------------------------------------------------------ contradictions --
 # Settings that plainly contradict each other are refused before anything is written —
 # never settled silently by whichever came last. Every conflict is listed at once, each
-# with where its value came from: this run's flags or the previous install.
-from() { if [ "$1" = 1 ]; then echo "given now"; else echo "kept from the previous install"; fi; }
+# with where its value came from: this run's flags, the default, or — with --update —
+# the last install.
+from() { if [ "$UPDATE" = 1 ]; then echo "stored"; elif [ "$1" = 1 ]; then echo "given now"; else echo "the default"; fi; }
 CONFLICTS=""
 conflict() { CONFLICTS="$CONFLICTS
    - $*"; }
-for pair in "--http --no-http" "--impersonate-youtube --no-impersonate-youtube" \
-            "--impersonate-gemini --no-impersonate-gemini" "--seek-gl-ru --no-seek-gl-ru" \
-            "--bind --bind-loopback"; do
+for pair in "--bind --bind-loopback"; do
   read -r a b <<<"$pair"
   case "$SEEN_FLAGS" in *" $a "*) case "$SEEN_FLAGS" in *" $b "*)
     conflict "$a and $b in one run: give only the one you mean." ;; esac ;; esac
 done
 # A port for a proxy that is off would be ignored without a word.
 [ "$HTTP_PORT_SET" = 1 ] && [ "$PUBLISH_HTTP" = 0 ] && conflict "--http-port $HTTP_PORT while the HTTP proxy is off (--no-http, $(from "$PUBLISH_HTTP_SET")):
-     the port would be ignored. Add --http, or leave --http-port out."
+     the port would be ignored. Leave out one of the two."
 # The client listens on both ports itself, and cannot take one port twice; the check for
 # taken ports below sees only other listeners.
 if [ "$PUBLISH_HTTP" = 1 ] && [ "$SOCKS_PORT" = "$HTTP_PORT" ]; then
-  if [ "$SOCKS_PORT_SET" = 1 ] || [ "$HTTP_PORT_SET" = 1 ]; then PFROM="given now"; else PFROM="kept from the previous install"; fi
+  if [ "$UPDATE" = 1 ]; then PFROM="stored"; elif [ "$SOCKS_PORT_SET" = 1 ] || [ "$HTTP_PORT_SET" = 1 ]; then PFROM="given now"; else PFROM="the default"; fi
   conflict "SOCKS and HTTP on one port, $SOCKS_PORT ($PFROM): the client cannot listen on both.
      Choose another with --http-port or --socks-port, or drop HTTP with --no-http."
 fi
@@ -379,9 +394,9 @@ if [ "$SEEK_GL_RU" = 1 ]; then
   SEEK_FROM="$(from "$SEEK_GL_RU_SET")"
   [ "$IMPERSONATE_GEMINI" = 1 ] && conflict "--seek-gl-ru ($SEEK_FROM) with --impersonate-gemini ($(from "$IMPERSONATE_GEMINI_SET")): Gemini
      refuses every exit Google places in Russia, so this tunnel does not ask Gemini at all.
-     Add --no-impersonate-gemini, or --no-seek-gl-ru."
+     Leave out one of the two."
   [ "$WATCHDOG" = 0 ] && conflict "--seek-gl-ru ($SEEK_FROM) with --no-watchdog: the search is the watchdog's; without
-     it nothing looks for anything. Leave --no-watchdog out, or add --no-seek-gl-ru."
+     it nothing looks for anything. Leave out one of the two."
   if [ "$DENY_REGIONS_SET" = 1 ]; then
     case " $DENY_REGIONS " in
       *" RU "*) conflict "--seek-gl-ru ($SEEK_FROM) with --deny-regions '$DENY_REGIONS', which denies RU — the very
@@ -390,8 +405,12 @@ if [ "$SEEK_GL_RU" = 1 ]; then
     esac
   fi
 fi
-[ -n "$CONFLICTS" ] && die "these settings contradict each other:$CONFLICTS
+if [ -n "$CONFLICTS" ]; then
+  [ "$UPDATE" = 1 ] && CONFLICTS="$CONFLICTS
+   They were written into $ENVF by hand: install afresh with the flags you mean."
+  die "these settings contradict each other:$CONFLICTS
    Nothing was changed."
+fi
 
 # On a reinstall our own container holds the port — that is not a conflict.
 SOCKS_HOLDER="$(port_conflict "$SOCKS_PORT" "$BIND" || true)"
@@ -461,6 +480,7 @@ fi
 
 if [ "$PUBLISH_HTTP" = 1 ]; then HTTP_DESC="$BIND:$HTTP_PORT"; else HTTP_DESC="off"; fi
 say "vps-psiphon $VERSION  image=$IMAGE  egress=${EGRESS_REGION:-auto}  device=$DEVICE_REGION  socks=$BIND:$SOCKS_PORT  http=$HTTP_DESC  packet=$TUN_DEV $TUN_ADDR"
+[ "$UPDATE" = 1 ] && say "--update: every setting is the one the last install stored"
 [ "$SEEK_GL_RU" = 1 ] && say "seeking an exit Google places in Russia (--seek-gl-ru): any other verdict rotates, Gemini is not asked"
 
 # --------------------------------------------------------- curl-impersonate --
@@ -585,29 +605,11 @@ if [ "$OLD_REGION" != "__none__" ] && [ "$OLD_REGION" != "$EGRESS_REGION" ]; the
 fi
 chown -R 1000:1000 "$CONF_DIR"
 
-# Preserve operator-set values across a reinstall. The deny-list is tracked as
-# set-or-not, not by value: a deliberately emptied one must stay empty.
-OLD_MIN_THROUGHPUT=""; OLD_REGION_POOL=""; OLD_BULK_TEST=""; OLD_TUNNEL_POOL=""
-OLD_DENY_SET=0; OLD_DENY_REGIONS=""
-if [ -r "$ENVF" ] && grep -q '^DENY_REGIONS=' "$ENVF"; then
-  OLD_DENY_SET=1
-  OLD_DENY_REGIONS="$(sed -n 's/^DENY_REGIONS=//p' "$ENVF" | tr -d "'")"
-fi
-if [ "$DENY_REGIONS_SET" = 0 ]; then
-  if [ "$OLD_DENY_SET" = 1 ]; then DENY_REGIONS="$OLD_DENY_REGIONS"
-  else DENY_REGIONS="$DENY_REGIONS_DEFAULT"; fi
-fi
-if [ -r "$ENVF" ]; then
-  OLD_MIN_THROUGHPUT="$(sed -n 's/^MIN_THROUGHPUT_KBPS=//p' "$ENVF")"
-  OLD_BULK_TEST="$(sed -n 's/^BULK_TEST_MB=//p' "$ENVF")"
-  # 8 was the default until it halved to 4; only a value set by hand is kept.
-  [ "$OLD_BULK_TEST" = 8 ] && OLD_BULK_TEST=""
-  OLD_TUNNEL_POOL="$(sed -n 's/^TUNNEL_POOL_SIZE=//p' "$ENVF")"
-  OLD_REGION_POOL="$(sed -n 's/^REGION_POOL=//p' "$ENVF" | tr -d "'")"
-  [ "$REGION_POOL_SET" = 1 ] || REGION_POOL="$OLD_REGION_POOL"
-fi
-[ "$BULK_TEST_SET" = 1 ] || BULK_TEST_MB="${OLD_BULK_TEST:-4}"
-[ "$TUNNEL_POOL_SET" = 1 ] || TUNNEL_POOL="${OLD_TUNNEL_POOL:-1}"
+# What was not given — or, with --update, not stored — takes its default.
+[ "$DENY_REGIONS_SET" = 1 ] || [ "${DENY_STORED:-0}" = 1 ] || DENY_REGIONS="$DENY_REGIONS_DEFAULT"
+[ -n "$BULK_TEST_MB" ] || BULK_TEST_MB=4
+[ -n "$TUNNEL_POOL" ] || TUNNEL_POOL=1
+[ -n "$MIN_THROUGHPUT" ] || MIN_THROUGHPUT=800
 
 # A country both requested and denied rotates forever. Not while searching: there the
 # deny-list is not consulted.
@@ -631,14 +633,30 @@ if [ -n "$OLD_BIND" ] && [ "$OLD_BIND" != "$BIND" ]; then
   echo "     To stay where you are instead: re-run with --bind $OLD_BIND"
   echo
 fi
+OLD_SOCKS=""
+[ -r "$ENVF" ] && OLD_SOCKS="$(sed -n 's/^SOCKS_PORT=//p' "$ENVF")"
+SOCKS_CHANGED=0
+if [ -n "$OLD_SOCKS" ] && [ "$OLD_SOCKS" != "$SOCKS_PORT" ]; then
+  SOCKS_CHANGED=1
+  echo
+  printf '\033[1;33m  !! SOCKS port changes: %s -> %s\033[0m\n' "$OLD_SOCKS" "$SOCKS_PORT"
+  echo "     xray still dials port $OLD_SOCKS, and will carry nothing until you change it."
+  echo "     Update the outbound printed at the end of this run."
+  echo "     To stay where you are instead: re-run with --socks-port $OLD_SOCKS"
+  echo
+fi
 
 # Unquoted heredoc, for the values — so nothing below may contain a backtick or a
 # dollar sign that is not meant to expand.
 cat > "$ENVF" <<EOF
 # $P — written by psiphon_install.sh $VERSION
 #
+# A fresh install writes this file anew from its flags; \`$P update\` keeps it, edits
+# by hand included.
 # NOTE: this file is sourced by the shell, so any value containing spaces MUST be
 # quoted. Unquoted, everything after the first space is run as a command.
+VERSION=$VERSION
+INSTANCE=$INSTANCE
 IMAGE=$IMAGE
 NAME=$NAME
 BIND=$BIND
@@ -673,7 +691,7 @@ DENY_REGIONS='$DENY_REGIONS'
 # none would have rotated at 800, the slowest twice at 1000 — while a real collapse
 # trips it on the second check at 600 and at 1000 alike. Lower it only for a node whose
 # own history shows it cannot reach it.
-MIN_THROUGHPUT_KBPS=${OLD_MIN_THROUGHPUT:-800}
+MIN_THROUGHPUT_KBPS=$MIN_THROUGHPUT
 # Size, MB, of the watchdog's throughput download — part of a large file on Google's own
 # download host. A busy tunnel queues: every first byte waits, seconds at times, while a
 # download that is already flowing still runs fast. A page smaller than one connection's
@@ -694,22 +712,24 @@ TUNNEL_POOL_SIZE=$TUNNEL_POOL
 # 1: the watchdog opens the page of a current YouTube video with curl-impersonate,
 # installed in /opt/$P/curl-impersonate, so it carries a browser's TLS handshake, and
 # rotates at once if Google sends it to its captcha on www.google.com/sorry. 0: YouTube's
-# captcha is not watched. Set it with --impersonate-youtube or --no-impersonate-youtube.
+# captcha is not watched. Set by --impersonate-youtube.
 IMPERSONATE_YOUTUBE=$IMPERSONATE_YOUTUBE
 # 1: the Gemini check sends its page request and its message with curl-impersonate, so
 # both carry a browser's TLS handshake. Google can flag an exit for browsers alone:
 # Gemini then sends them to a captcha on www.google.com, and where that host does not
 # leave through this tunnel the captcha cannot be solved. A redirect of the page to it
 # rotates at once; of the anonymous message alone, it is only logged. 0: plain curl,
-# which that flag lets through. Set it with --impersonate-gemini or
-# --no-impersonate-gemini. curl-impersonate is installed while either of the two is on.
+# which that flag lets through. Set by --impersonate-gemini. curl-impersonate is
+# installed while either of the two is on.
 IMPERSONATE_GEMINI=$IMPERSONATE_GEMINI
 # 1: the watchdog looks for an exit Google places in Russia ("GL":"RU" in YouTube's page
 # source) and keeps it; any other verdict rotates at once, and neither DENY_REGIONS nor
 # the mismatch with the server's country is asked. Gemini refuses every such exit, so it
 # is not asked either: a tunnel in this mode is for YouTube alone. Best with
-# IMPERSONATE_YOUTUBE=1. Set it with --seek-gl-ru or --no-seek-gl-ru.
+# IMPERSONATE_YOUTUBE=1. Set by --seek-gl-ru.
 SEEK_GL_RU=$SEEK_GL_RU
+# 0: no watchdog (--no-watchdog). Kept here so that \`$P update\` keeps it.
+WATCHDOG=$WATCHDOG
 EOF
 chmod 600 "$ENVF"
 
@@ -1463,6 +1483,24 @@ case "${1:-status}" in
     awk -v a="$t0" -v b="$t1" '{s+=$1} END{printf "%.1f Mbit/s aggregate\n", s*8/(b-a)/1e6}' /tmp/@P@.speed ;;
   logs)     docker logs --tail "${2:-50}" "$NAME" ;;
   watchdog) tail -n "${2:-30}" /var/log/@P@-watchdog.log ;;
+  update)
+    # The latest release from main, run with --update: every setting of this install is
+    # kept. Without --force, the same version as installed changes nothing.
+    case "${2:-}" in ''|--force) ;; *) echo "usage: @P@ update [--force]"; exit 1 ;; esac
+    U=https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh
+    tmp="$(mktemp)" || { echo "ERROR: no temp file"; exit 1; }
+    # -f: an error page is never run as a script.
+    curl -fsSL --max-time 30 -o "$tmp" "$U" || { rm -f "$tmp"; echo "ERROR: could not download $U"; exit 1; }
+    remote="$(sed -n 's/^VERSION=//p' "$tmp" | head -1)"
+    [ -n "$remote" ] || { rm -f "$tmp"; echo "ERROR: no version in the downloaded installer"; exit 1; }
+    echo "installed : ${VERSION:-?}"
+    echo "main      : $remote   (md5 $(md5sum "$tmp" | cut -d' ' -f1))"
+    if [ "$remote" = "${VERSION:-}" ] && [ "${2:-}" != --force ]; then
+      rm -f "$tmp"; echo "already up to date"; exit 0
+    fi
+    # The installer rewrites this very file, and bash reads a script as it runs it: exec
+    # leaves nothing of this one running.
+    exec bash -c 'bash "$1" --update --instance "$2"; rc=$?; rm -f "$1"; exit $rc' _ "$tmp" "${INSTANCE:-1}" ;;
   uninstall)
     systemctl disable --now @P@-watchdog.timer @P@-watchdog.service \
                             @P@.service >/dev/null 2>&1
@@ -1507,7 +1545,7 @@ case "${1:-status}" in
       && echo "note: image $IMAGE kept, something else on this host references it"
     [ -n "$left" ] && { echo "removed, but these remain:$left" >&2; exit 1; }
     echo "removed: units, container, image, packet path, config, state, log — and this CLI itself" ;;
-  *) echo "usage: @P@ {status|rotate|region <CC>|pool '<CC CC …>'|speed|logs [n]|watchdog [n]|uninstall}" ;;
+  *) echo "usage: @P@ {status|rotate|region <CC>|pool '<CC CC …>'|speed|logs [n]|watchdog [n]|update [--force]|uninstall}" ;;
 esac
 CLI
 chmod 755 "/usr/local/sbin/$P"
@@ -1632,8 +1670,12 @@ if [ "${BIND_CHANGED:-0}" = 1 ]; then
   printf '\033[1;33m    !! this run MOVED the address (%s -> %s), so the outbound above is\n' "$OLD_BIND" "$BIND"
   printf '       NOT what your panel has. Update it now, or the tunnel carries nothing.\033[0m\n'
 fi
+if [ "${SOCKS_CHANGED:-0}" = 1 ]; then
+  printf '\033[1;33m    !! this run MOVED the SOCKS port (%s -> %s), so the outbound above is\n' "$OLD_SOCKS" "$SOCKS_PORT"
+  printf '       NOT what your panel has. Update it now, or the tunnel carries nothing.\033[0m\n'
+fi
 if [ "$SEEK_GL_RU" = 1 ]; then
   printf '\033[1;33m    !! --seek-gl-ru: route nothing but YouTube to these outbounds. Google places\n'
   printf '       the exit in Russia: Gemini and AI Studio refuse it.\033[0m\n'
 fi
-say "manage with:  $P {status|rotate|region <CC>|pool '<CC CC …>'|speed|logs|uninstall}"
+say "manage with:  $P {status|rotate|region <CC>|pool '<CC CC …>'|speed|logs|update|uninstall}"

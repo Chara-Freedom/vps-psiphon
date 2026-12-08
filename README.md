@@ -83,29 +83,57 @@ interface.
 | `--instance N` | 1 | which tunnel on this host, 1-99; N > 1 adds `-N` to every name — see Several tunnels on one host |
 | `--socks-port N` | 1080+N-1 | SOCKS5 port for xray |
 | `--http-port N` | 8080+N-1 | HTTP proxy port |
-| `--no-http` | — | do not run the HTTP proxy at all; remembered across reinstalls |
-| `--http` | — | run it after all — undoes a stored `--no-http` |
+| `--no-http` | — | do not run the HTTP proxy at all |
 | `--deny-regions 'CC…'` | `RU BY IR SY CU KP CN VE` | countries the exit must never be in; checked first, in every mode. Empty disables it |
-| `--bulk-test-mb N` | 4 | size of the watchdog's throughput download, MB — about 35 GB a month at 4. `0` judges the YouTube page instead, at no extra traffic, for a host whose traffic is metered or scarce. Remembered across reinstalls |
-| `--tunnel-pool N` | 1 | legacy: tunnels this instance keeps at once, 1-32 (Psiphon's `TunnelPoolSize`) — see A pool of tunnels in one instance. Remembered across reinstalls |
-| `--impersonate-youtube` | off | install curl-impersonate and let the watchdog open the page of a current YouTube video with a browser's TLS handshake, so that Google's captcha on YouTube is seen and rotates at once; see The captcha on YouTube. Remembered across reinstalls |
-| `--no-impersonate-youtube` | — | turn it off again |
-| `--impersonate-gemini` | off | install curl-impersonate and send the Gemini check's page request and message with a browser's TLS handshake, so that a captcha Google shows browsers opening Gemini's page on the exit is seen and rotates at once — for a node whose Gemini leaves through the tunnel while `www.google.com` does not; see A captcha that cannot be solved. Until 1.5 this was `--impersonate`, and a reinstall keeps a stored one as this. Remembered across reinstalls |
-| `--no-impersonate-gemini` | — | turn it off again; curl-impersonate is removed once neither is on |
-| `--seek-gl-ru` | off | keep only an exit Google places in Russia (`"GL":"RU"`) and rotate every other one at once — for a tunnel that carries YouTube alone; see Looking for a Russian verdict. Remembered across reinstalls |
-| `--no-seek-gl-ru` | — | turn it off again |
+| `--bulk-test-mb N` | 4 | size of the watchdog's throughput download, MB — about 35 GB a month at 4. `0` judges the YouTube page instead, at no extra traffic, for a host whose traffic is metered or scarce |
+| `--tunnel-pool N` | 1 | legacy: tunnels this instance keeps at once, 1-32 (Psiphon's `TunnelPoolSize`) — see A pool of tunnels in one instance |
+| `--impersonate-youtube` | off | install curl-impersonate and let the watchdog open the page of a current YouTube video with a browser's TLS handshake, so that Google's captcha on YouTube is seen and rotates at once; see The captcha on YouTube |
+| `--impersonate-gemini` | off | install curl-impersonate and send the Gemini check's page request and message with a browser's TLS handshake, so that a captcha Google shows browsers opening Gemini's page on the exit is seen and rotates at once — for a node whose Gemini leaves through the tunnel while `www.google.com` does not; see A captcha that cannot be solved. Until 1.5 this was `--impersonate`, and `--update` keeps a stored one as this |
+| `--seek-gl-ru` | off | keep only an exit Google places in Russia (`"GL":"RU"`) and rotate every other one at once — for a tunnel that carries YouTube alone; see Looking for a Russian verdict |
 | `--bind ADDR` | docker0 gateway | host address the proxies listen on; the first IPv4 address of its interface |
 | `--bind-loopback` | — | listen on `127.0.0.1` instead of the gateway |
 | `--image REF` | `swarupsengupta2007/psiphon:latest` | container image |
-| `--no-watchdog` | — | run without the watchdog: its timer is stopped and disabled, on a reinstall too. Not remembered: a reinstall without it turns the watchdog on again |
+| `--no-watchdog` | — | run without the watchdog: its timer is stopped and disabled, on a reinstall too |
+| `--update` | — | reinstall this instance with every setting its last install stored — what `vps-psiphon update` runs, see Updating. Takes no other flag but `--instance` |
+
+A run installs afresh: the flags it is given and the defaults, nothing from an earlier
+install — to turn something off, leave its flag out. The one thing that keeps settings is
+`vps-psiphon update`, see [Updating](#updating). A fresh install that moves the SOCKS port
+or the listening address says so twice, at the start and beside the outbound: the panel
+still dials the old ones.
 
 Settings that contradict each other are refused before anything is written — all of them
-at once, each with where its value came from, this run's flags or the previous install —
-instead of being settled by whichever came last: a flag together with its opposite
-(`--http` and `--no-http`, either `--impersonate-…` pair, `--seek-gl-ru` and
-`--no-seek-gl-ru`, `--bind` and `--bind-loopback`), `--http-port` while the HTTP proxy is
-off, the SOCKS5 and the HTTP proxy on one port, and `--seek-gl-ru` together with
-`--impersonate-gemini`, `--no-watchdog` or a `--deny-regions` that names RU.
+at once, each with where its value came from: this run's flags, the default, or with
+`--update` the stored settings. They are `--bind` together with `--bind-loopback`,
+`--http-port` with `--no-http`, the SOCKS5 and the HTTP proxy on one port, and
+`--seek-gl-ru` together with `--impersonate-gemini`, `--no-watchdog` or a `--deny-regions`
+that names RU.
+
+### Updating
+
+```bash
+vps-psiphon update            # instance N: vps-psiphon-N update
+vps-psiphon update --force
+```
+
+`update` downloads the installer from `main`, prints its version and md5, and runs it with
+`--update`, which keeps every setting of this instance's last install: the flags given
+then, the pool's current country, the device region, the listening address and ports, and
+the values edited by hand in `/etc/default/vps-psiphon`, such as `MIN_THROUGHPUT_KBPS`. If
+`main` holds the version already installed, nothing happens — `already up to date`.
+`--force` installs it all the same: to repair an install, or to pull a fresh image, with
+the settings kept. Any other version in `main` is installed: `main` is the source of truth,
+and there is no check of which of the two is newer. A fork that parts ways with this
+repository points `update` at itself — the address is written into the CLI.
+
+`update` is the only thing that keeps settings. The installer, run again over an existing
+install, installs afresh with the flags it is given; to change one setting, give the full
+set. An install older than 1.6 has no `update` command, and the 1.6 installer reads its
+settings all the same:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh) --update --instance N
+```
 
 An empty region means auto — the fastest server in any country.
 
@@ -144,10 +172,8 @@ are checked up front instead, and the two are not treated alike:
   one for `--socks-port`.
 - **HTTP** is moved to the next free port, because nothing in this setup consumes
   it. A port you name explicitly with `--http-port` is refused rather than
-  reinterpreted; `--no-http` turns the proxy off entirely. That last one is
-  stored, so a reinstall keeps the proxy off until `--http` asks for it
-  back — a decision to remove a port should not be undone by re-running the
-  installer.
+  reinterpreted; `--no-http` turns the proxy off entirely, and `vps-psiphon
+  update` keeps it off.
 
 A collision is judged the way the kernel judges it, not by comparing strings: a
 listener on `0.0.0.0` blocks every bind of that port, so a neighbouring container
@@ -396,8 +422,8 @@ The price:
 For Gemini alone a pool buys nothing: leave it at 1. Every tunnel is picked in the
 requested country, so the server's country stays one value for the whole pool. With a
 pool, the watchdog adds the count to each reading — `tunnels 3/4` — and `status` shows
-it. The setting is remembered across reinstalls and applies from the next restart;
-`--tunnel-pool 1` returns to one tunnel.
+it. `vps-psiphon update` keeps the setting; a fresh install without `--tunnel-pool`
+returns to one tunnel.
 
 ## Managing it
 
@@ -409,6 +435,7 @@ vps-psiphon pool 'DE NL FR' countries to rotate through ('' clears it)
 vps-psiphon speed           50 MB single stream + 4 streams aggregate
 vps-psiphon logs [n]        Psiphon client log
 vps-psiphon watchdog [n]    watchdog journal
+vps-psiphon update          the latest release from main, every setting kept; --force: even the same version
 vps-psiphon uninstall       remove everything, including this CLI
 ```
 
