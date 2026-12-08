@@ -38,7 +38,7 @@
 # container, the image and itself.
 set -euo pipefail
 
-VERSION=1.6
+VERSION=1.7
 IMAGE="${IMAGE:-swarupsengupta2007/psiphon:latest}"
 INSTANCE=1
 # Chosen after preflight: the default address exists only once docker is running.
@@ -58,6 +58,7 @@ TUNNEL_POOL=""; TUNNEL_POOL_SET=0
 IMPERSONATE_YOUTUBE=0; IMPERSONATE_YOUTUBE_SET=0
 IMPERSONATE_GEMINI=0; IMPERSONATE_GEMINI_SET=0
 SEEK_GL_RU=0; SEEK_GL_RU_SET=0
+WATCHDOG_SET=0
 MIN_THROUGHPUT=""
 UPDATE=0
 
@@ -131,7 +132,10 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
                        reachable from outside.
   --image REF          container image, default swarupsengupta2007/psiphon:latest
   --no-watchdog        run without the watchdog: its timer is stopped and disabled,
-                       on a reinstall too
+                       on a reinstall too. The settings only the watchdog acts on
+                       are refused with it: --impersonate-youtube,
+                       --impersonate-gemini, --deny-regions, --bulk-test-mb,
+                       --seek-gl-ru
   --update             reinstall this instance with every setting its last install
                        stored: the flags given then, the pool's current country and
                        the values edited in /etc/default/vps-psiphon. What
@@ -176,7 +180,7 @@ while [ $# -gt 0 ]; do
     --bind)          BIND="${2:?}";          shift 2 ;;
     --bind-loopback) BIND=127.0.0.1;         shift   ;;
     --image)         IMAGE="${2:?}";         shift 2 ;;
-    --no-watchdog)   WATCHDOG=0;             shift   ;;
+    --no-watchdog)   WATCHDOG=0; WATCHDOG_SET=1; shift ;;
     --update)        UPDATE=1;               shift   ;;
     -h|--help)       usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage; exit 1 ;;
@@ -387,16 +391,27 @@ if [ "$PUBLISH_HTTP" = 1 ] && [ "$SOCKS_PORT" = "$HTTP_PORT" ]; then
   conflict "SOCKS and HTTP on one port, $SOCKS_PORT ($PFROM): the client cannot listen on both.
      Choose another with --http-port or --socks-port, or drop HTTP with --no-http."
 fi
+# Settings that only the watchdog acts on contradict --no-watchdog: stored, and nothing
+# acts on them. `status` reads some of them too, but that is not what they are for. The
+# search of --seek-gl-ru is one of them.
+if [ "$WATCHDOG" = 0 ]; then
+  WD_ONLY=""
+  [ "$IMPERSONATE_YOUTUBE" = 1 ] && WD_ONLY="$WD_ONLY --impersonate-youtube"
+  [ "$IMPERSONATE_GEMINI" = 1 ] && WD_ONLY="$WD_ONLY --impersonate-gemini"
+  [ "$DENY_REGIONS_SET" = 1 ] && WD_ONLY="$WD_ONLY --deny-regions"
+  [ "$BULK_TEST_SET" = 1 ] && WD_ONLY="$WD_ONLY --bulk-test-mb"
+  [ "$SEEK_GL_RU" = 1 ] && WD_ONLY="$WD_ONLY --seek-gl-ru"
+  [ -n "$WD_ONLY" ] && conflict "--no-watchdog ($(from "$WATCHDOG_SET")) with$WD_ONLY ($(from 1)): these are the
+     watchdog's settings, and without it nothing acts on them. Leave out one side."
+fi
 # --seek-gl-ru keeps nothing but an exit Google places in Russia. Gemini refuses every
-# such exit, so impersonating it is pointless; the search is the watchdog's, so it cannot
-# run without one; and a deny-list naming RU denies the very verdict searched for.
+# such exit, so impersonating it is pointless; and a deny-list naming RU denies the very
+# verdict searched for.
 if [ "$SEEK_GL_RU" = 1 ]; then
   SEEK_FROM="$(from "$SEEK_GL_RU_SET")"
   [ "$IMPERSONATE_GEMINI" = 1 ] && conflict "--seek-gl-ru ($SEEK_FROM) with --impersonate-gemini ($(from "$IMPERSONATE_GEMINI_SET")): Gemini
      refuses every exit Google places in Russia, so this tunnel does not ask Gemini at all.
      Leave out one of the two."
-  [ "$WATCHDOG" = 0 ] && conflict "--seek-gl-ru ($SEEK_FROM) with --no-watchdog: the search is the watchdog's; without
-     it nothing looks for anything. Leave out one of the two."
   if [ "$DENY_REGIONS_SET" = 1 ]; then
     case " $DENY_REGIONS " in
       *" RU "*) conflict "--seek-gl-ru ($SEEK_FROM) with --deny-regions '$DENY_REGIONS', which denies RU — the very
@@ -407,7 +422,8 @@ if [ "$SEEK_GL_RU" = 1 ]; then
 fi
 if [ -n "$CONFLICTS" ]; then
   [ "$UPDATE" = 1 ] && CONFLICTS="$CONFLICTS
-   They were written into $ENVF by hand: install afresh with the flags you mean."
+   They are stored in $ENVF — by an older install or by hand: install afresh with
+   the flags you mean."
   die "these settings contradict each other:$CONFLICTS
    Nothing was changed."
 fi

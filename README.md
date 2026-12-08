@@ -93,7 +93,7 @@ interface.
 | `--bind ADDR` | docker0 gateway | host address the proxies listen on; the first IPv4 address of its interface |
 | `--bind-loopback` | — | listen on `127.0.0.1` instead of the gateway |
 | `--image REF` | `swarupsengupta2007/psiphon:latest` | container image |
-| `--no-watchdog` | — | run without the watchdog: its timer is stopped and disabled, on a reinstall too |
+| `--no-watchdog` | — | run without the watchdog: its timer is stopped and disabled, on a reinstall too. The settings only the watchdog acts on are refused with it |
 | `--update` | — | reinstall this instance with every setting its last install stored — what `vps-psiphon update` runs, see Updating. Takes no other flag but `--instance` |
 
 A run installs afresh: the flags it is given and the defaults, nothing from an earlier
@@ -105,9 +105,11 @@ still dials the old ones.
 Settings that contradict each other are refused before anything is written — all of them
 at once, each with where its value came from: this run's flags, the default, or with
 `--update` the stored settings. They are `--bind` together with `--bind-loopback`,
-`--http-port` with `--no-http`, the SOCKS5 and the HTTP proxy on one port, and
-`--seek-gl-ru` together with `--impersonate-gemini`, `--no-watchdog` or a `--deny-regions`
-that names RU.
+`--http-port` with `--no-http`, the SOCKS5 and the HTTP proxy on one port, `--no-watchdog`
+together with any setting only the watchdog acts on — `--impersonate-youtube`,
+`--impersonate-gemini`, `--deny-regions`, `--bulk-test-mb`, `--seek-gl-ru`: stored, nothing
+would act on them — and `--seek-gl-ru` together with `--impersonate-gemini` or a
+`--deny-regions` that names RU.
 
 ### Updating
 
