@@ -1316,6 +1316,11 @@ if [ "$fails" -ge "${FAIL_THRESHOLD:-2}" ] || [ "$decisive" = 1 ]; then
           https://www.gstatic.com/generate_204 2>/dev/null)" = 204 ] && break
     sleep 1
   done
+  # The client stores a tunnel's record — the one log_tunnels reads its protocol from —
+  # about a second after the tunnel answers; checked sooner, a tunnel rejected within
+  # seconds would leave no "tunnel up" line at all. Five seconds change no verdict: on the
+  # test box the first second read like 30 s later.
+  sleep 5
   new="$(curl -s --max-time 20 "${S[@]}" https://api.ipify.org 2>/dev/null || echo '?')"
   log "rotated: $old -> $new"
   log_tunnels
