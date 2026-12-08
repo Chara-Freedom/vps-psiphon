@@ -34,7 +34,7 @@
 # container, the image and itself.
 set -euo pipefail
 
-VERSION=1.5
+VERSION=1.6
 IMAGE="${IMAGE:-swarupsengupta2007/psiphon:latest}"
 INSTANCE=1
 # Chosen after preflight: the default address exists only once docker is running.
@@ -53,6 +53,7 @@ BULK_TEST_MB=""; BULK_TEST_SET=0
 TUNNEL_POOL=""; TUNNEL_POOL_SET=0
 IMPERSONATE_YOUTUBE=0; IMPERSONATE_YOUTUBE_SET=0
 IMPERSONATE_GEMINI=0; IMPERSONATE_GEMINI_SET=0
+SEEK_GL_RU=0; SEEK_GL_RU_SET=0
 
 # Ports asked for explicitly are honoured or refused, never silently moved.
 SOCKS_PORT_SET=0
@@ -113,6 +114,13 @@ psiphon_install.sh $VERSION [options]
   --no-impersonate-gemini
                        turn it off again. curl-impersonate is removed once
                        neither is on
+  --seek-gl-ru         look for an exit Google places in Russia ("GL":"RU") and
+                       keep it: any other verdict rotates at once. For a tunnel
+                       that carries YouTube alone — Gemini refuses such exits, so
+                       it is not asked. Best with --impersonate-youtube, so that
+                       an exit whose YouTube sends browsers to the captcha is
+                       rotated too. Remembered across reinstalls
+  --no-seek-gl-ru      turn it off again
   --bind ADDR          host address the SOCKS5 and HTTP proxies listen on. Default:
                        the docker0 gateway (usually 172.17.0.1), which both the
                        host and containers on the default bridge reach. It must be
@@ -123,11 +131,15 @@ psiphon_install.sh $VERSION [options]
                        default bridge cannot reach it. Neither default is
                        reachable from outside.
   --image REF          container image, default swarupsengupta2007/psiphon:latest
-  --no-watchdog        skip the watchdog
+  --no-watchdog        run without the watchdog: its timer is stopped and disabled,
+                       on a reinstall too. Not remembered: a reinstall without it
+                       turns the watchdog on again
 U
 }
 
+SEEN_FLAGS=""
 while [ $# -gt 0 ]; do
+  SEEN_FLAGS="$SEEN_FLAGS $1 "
   case "$1" in
     --region)
       REGION_POOL="$(printf '%s' "${2:-}" | tr ',' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')"
@@ -153,6 +165,8 @@ while [ $# -gt 0 ]; do
     --no-impersonate-youtube) IMPERSONATE_YOUTUBE=0; IMPERSONATE_YOUTUBE_SET=1; shift ;;
     --impersonate-gemini)     IMPERSONATE_GEMINI=1;  IMPERSONATE_GEMINI_SET=1;  shift ;;
     --no-impersonate-gemini)  IMPERSONATE_GEMINI=0;  IMPERSONATE_GEMINI_SET=1;  shift ;;
+    --seek-gl-ru)             SEEK_GL_RU=1;          SEEK_GL_RU_SET=1;          shift ;;
+    --no-seek-gl-ru)          SEEK_GL_RU=0;          SEEK_GL_RU_SET=1;          shift ;;
     --impersonate|--no-impersonate)
       echo "$1 was split in 1.5: --impersonate-gemini does what --impersonate did," >&2
       echo "--impersonate-youtube watches YouTube's captcha; --no-… turns each off" >&2
@@ -299,7 +313,8 @@ EOF
 free_port() {
   local port="$1" bind="$2" tries=0
   while [ "$tries" -lt 100 ]; do
-    port_conflict "$port" "$bind" >/dev/null || { printf '%s\n' "$port"; return 0; }
+    # The SOCKS port is taken by this install even before the client listens on it.
+    [ "$port" != "${SOCKS_PORT:-}" ] && ! port_conflict "$port" "$bind" >/dev/null && { printf '%s\n' "$port"; return 0; }
     port=$((port + 1)); tries=$((tries + 1))
   done
   return 1
@@ -327,7 +342,56 @@ if [ -r "$ENVF" ]; then
     [ -n "$V" ] || V="$(sed -n 's/^IMPERSONATE=//p' "$ENVF" | head -1)"
     [ -n "$V" ] && IMPERSONATE_GEMINI="$V"
   fi
+  if [ "$SEEK_GL_RU_SET" = 0 ]; then
+    V="$(sed -n 's/^SEEK_GL_RU=//p' "$ENVF" | head -1)"; [ -n "$V" ] && SEEK_GL_RU="$V"
+  fi
 fi
+
+# ------------------------------------------------------------ contradictions --
+# Settings that plainly contradict each other are refused before anything is written —
+# never settled silently by whichever came last. Every conflict is listed at once, each
+# with where its value came from: this run's flags or the previous install.
+from() { if [ "$1" = 1 ]; then echo "given now"; else echo "kept from the previous install"; fi; }
+CONFLICTS=""
+conflict() { CONFLICTS="$CONFLICTS
+   - $*"; }
+for pair in "--http --no-http" "--impersonate-youtube --no-impersonate-youtube" \
+            "--impersonate-gemini --no-impersonate-gemini" "--seek-gl-ru --no-seek-gl-ru" \
+            "--bind --bind-loopback"; do
+  read -r a b <<<"$pair"
+  case "$SEEN_FLAGS" in *" $a "*) case "$SEEN_FLAGS" in *" $b "*)
+    conflict "$a and $b in one run: give only the one you mean." ;; esac ;; esac
+done
+# A port for a proxy that is off would be ignored without a word.
+[ "$HTTP_PORT_SET" = 1 ] && [ "$PUBLISH_HTTP" = 0 ] && conflict "--http-port $HTTP_PORT while the HTTP proxy is off (--no-http, $(from "$PUBLISH_HTTP_SET")):
+     the port would be ignored. Add --http, or leave --http-port out."
+# The client listens on both ports itself, and cannot take one port twice; the check for
+# taken ports below sees only other listeners.
+if [ "$PUBLISH_HTTP" = 1 ] && [ "$SOCKS_PORT" = "$HTTP_PORT" ]; then
+  if [ "$SOCKS_PORT_SET" = 1 ] || [ "$HTTP_PORT_SET" = 1 ]; then PFROM="given now"; else PFROM="kept from the previous install"; fi
+  conflict "SOCKS and HTTP on one port, $SOCKS_PORT ($PFROM): the client cannot listen on both.
+     Choose another with --http-port or --socks-port, or drop HTTP with --no-http."
+fi
+# --seek-gl-ru keeps nothing but an exit Google places in Russia. Gemini refuses every
+# such exit, so impersonating it is pointless; the search is the watchdog's, so it cannot
+# run without one; and a deny-list naming RU denies the very verdict searched for.
+if [ "$SEEK_GL_RU" = 1 ]; then
+  SEEK_FROM="$(from "$SEEK_GL_RU_SET")"
+  [ "$IMPERSONATE_GEMINI" = 1 ] && conflict "--seek-gl-ru ($SEEK_FROM) with --impersonate-gemini ($(from "$IMPERSONATE_GEMINI_SET")): Gemini
+     refuses every exit Google places in Russia, so this tunnel does not ask Gemini at all.
+     Add --no-impersonate-gemini, or --no-seek-gl-ru."
+  [ "$WATCHDOG" = 0 ] && conflict "--seek-gl-ru ($SEEK_FROM) with --no-watchdog: the search is the watchdog's; without
+     it nothing looks for anything. Leave --no-watchdog out, or add --no-seek-gl-ru."
+  if [ "$DENY_REGIONS_SET" = 1 ]; then
+    case " $DENY_REGIONS " in
+      *" RU "*) conflict "--seek-gl-ru ($SEEK_FROM) with --deny-regions '$DENY_REGIONS', which denies RU — the very
+     verdict searched for. Leave RU out of it, or leave --deny-regions out: while searching
+     it is not consulted." ;;
+    esac
+  fi
+fi
+[ -n "$CONFLICTS" ] && die "these settings contradict each other:$CONFLICTS
+   Nothing was changed."
 
 # On a reinstall our own container holds the port — that is not a conflict.
 SOCKS_HOLDER="$(port_conflict "$SOCKS_PORT" "$BIND" || true)"
@@ -397,6 +461,7 @@ fi
 
 if [ "$PUBLISH_HTTP" = 1 ]; then HTTP_DESC="$BIND:$HTTP_PORT"; else HTTP_DESC="off"; fi
 say "vps-psiphon $VERSION  image=$IMAGE  egress=${EGRESS_REGION:-auto}  device=$DEVICE_REGION  socks=$BIND:$SOCKS_PORT  http=$HTTP_DESC  packet=$TUN_DEV $TUN_ADDR"
+[ "$SEEK_GL_RU" = 1 ] && say "seeking an exit Google places in Russia (--seek-gl-ru): any other verdict rotates, Gemini is not asked"
 
 # --------------------------------------------------------- curl-impersonate --
 # With --impersonate-gemini the Gemini check sends its page request and its message with a
@@ -544,8 +609,9 @@ fi
 [ "$BULK_TEST_SET" = 1 ] || BULK_TEST_MB="${OLD_BULK_TEST:-4}"
 [ "$TUNNEL_POOL_SET" = 1 ] || TUNNEL_POOL="${OLD_TUNNEL_POOL:-1}"
 
-# A country both requested and denied rotates forever.
-for r in ${EGRESS_REGION:-} ${REGION_POOL:-}; do
+# A country both requested and denied rotates forever. Not while searching: there the
+# deny-list is not consulted.
+[ "$SEEK_GL_RU" = 1 ] || for r in ${EGRESS_REGION:-} ${REGION_POOL:-}; do
   case " $DENY_REGIONS " in
     *" $r "*) say "!! '$r' is both requested and denied — every exit there will be rejected" ;;
   esac
@@ -599,7 +665,7 @@ FAIL_THRESHOLD=2
 # EGRESS_REGION. A retry then draws on another country's servers.
 REGION_POOL='$REGION_POOL'
 # Countries the exit must never be in, per Google's verdict. Checked first, in every
-# mode. Empty disables it.
+# mode but SEEK_GL_RU=1, where nothing but RU passes. Empty disables it.
 DENY_REGIONS='$DENY_REGIONS'
 # Minimum throughput, KB/s; 0 disables. It judges the download below, counted from its
 # first byte on, or at BULK_TEST_MB=0 the YouTube page. One floor for every node: on the
@@ -638,6 +704,12 @@ IMPERSONATE_YOUTUBE=$IMPERSONATE_YOUTUBE
 # which that flag lets through. Set it with --impersonate-gemini or
 # --no-impersonate-gemini. curl-impersonate is installed while either of the two is on.
 IMPERSONATE_GEMINI=$IMPERSONATE_GEMINI
+# 1: the watchdog looks for an exit Google places in Russia ("GL":"RU" in YouTube's page
+# source) and keeps it; any other verdict rotates at once, and neither DENY_REGIONS nor
+# the mismatch with the server's country is asked. Gemini refuses every such exit, so it
+# is not asked either: a tunnel in this mode is for YouTube alone. Best with
+# IMPERSONATE_YOUTUBE=1. Set it with --seek-gl-ru or --no-seek-gl-ru.
+SEEK_GL_RU=$SEEK_GL_RU
 EOF
 chmod 600 "$ENVF"
 
@@ -989,7 +1061,8 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 # Rotation triggers. Each rotates at the first failure except a slow tunnel (5), which
 # waits for FAIL_THRESHOLD failures in a row:
 #   1. tunnel dead       — SOCKS does not answer.
-#   2. denied country    — Google places the exit in DENY_REGIONS. Checked first.
+#   2. denied country    — Google places the exit in DENY_REGIONS. Checked first. Not
+#      asked with SEEK_GL_RU=1, nor is 3: there only trigger 10 judges the verdict.
 #   3. country mismatch  — Google's verdict ("GL":"XX" in YouTube's page source) is not
 #      the country Psiphon reports for the server. Such an address is one Google has
 #      reclassified, and it breaks Google's AI services: of 59 exits measured in one
@@ -1000,10 +1073,13 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 #      completes. Judged by the absence of a response, so a captcha is not a stall.
 #   5. slow tunnel       — the exit carries almost nothing. Psiphon picks its server
 #      per tunnel, so a bad pick stays until something forces a reconnect. Judged
-#      from the first check, ~5 minutes into a tunnel; the ramp takes a minute or two.
+#      from the first check, which after a rotation comes as soon as the new tunnel
+#      answers: on a test box, 123 fresh tunnels downloaded as fast in their first
+#      second as 30 s later (median ratio 1.0), 15 of them 4 minutes later too (0.94).
 #      Measured on a download of BULK_TEST_MB after its first byte, so a queue in a
 #      busy tunnel is logged but not read as slowness; at 0, on the YouTube page.
-#   6. Gemini refuses    — asked at every check, like everything above; Gemini keeps a
+#   6. Gemini refuses    — asked at every check, like everything above, except with
+#      SEEK_GL_RU=1, where every exit kept is one Gemini refuses; Gemini keeps a
 #      geo-check of its own, and its answer about an exit can change while the tunnel
 #      lasts. Error 1060 rotates at once, without waiting for a second failure.
 #   7. Gemini captcha    — with IMPERSONATE_GEMINI=1 only: the Gemini check's page,
@@ -1018,6 +1094,12 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 #   9. YouTube captcha   — with IMPERSONATE_YOUTUBE=1 only: the page of a current YouTube
 #      video, opened with a browser's handshake, is redirected to www.google.com/sorry.
 #      Rotates at once. Asked before Gemini: an exit it rotates is not asked further.
+#  10. not RU            — with SEEK_GL_RU=1 only: Google's verdict about the exit is
+#      readable and is not RU. Rotates at once. An unreadable verdict judges nothing.
+# After a rotation the run waits for the new tunnel to answer — up to 45 s — and checks
+# it at once, in the same run; a decisive failure rotates again. Only a tunnel that
+# passes, or reads slow for the first time, ends the run, and the timer counts its five
+# minutes from there: a slow tunnel gets its second check five minutes after its first.
 # With a pool (TUNNEL_POOL_SIZE > 1) every probe rides whichever tunnel takes its
 # connection: a bad tunnel is caught when a probe lands on it, SOCKS is dead only when
 # every tunnel is, and a rotation restarts the whole pool.
@@ -1114,7 +1196,10 @@ else
           | tail -1 | grep -oE '[0-9]+' | head -1)"
     pooltag=", tunnels ${tn:-?}/${TUNNEL_POOL_SIZE}"
   fi
-  if [ -n "$gl" ]; then
+  if [ -n "$gl" ] && [ "${SEEK_GL_RU:-0}" = 1 ]; then
+    # The one verdict wanted; the server's own country is never RU, so no mismatch rule.
+    [ "$gl" = RU ] || reason="not-gl-ru (Google sees $gl; this tunnel looks for RU)"
+  elif [ -n "$gl" ]; then
     case " ${DENY_REGIONS:-} " in
       *" $gl "*) reason="denied-country (Google sees $gl — sanctioned or Google-blocked)" ;;
     esac
@@ -1161,7 +1246,7 @@ fi
 # one had recovered 387 times out of 755.
 decisive=0
 case "$reason" in
-  socks-dead*|stalled-tunnel*|denied-country*|country-mismatch*) decisive=1 ;;
+  socks-dead*|stalled-tunnel*|denied-country*|country-mismatch*|not-gl-ru*) decisive=1 ;;
 esac
 
 # YouTube's captcha, with IMPERSONATE_YOUTUBE=1, is asked at every check, before Gemini.
@@ -1176,8 +1261,9 @@ if [ "${IMPERSONATE_YOUTUBE:-0}" = 1 ] && [ "$alive" = 1 ] && [ "$decisive" = 0 
 fi
 
 # Gemini is asked at every check: its answer about an exit can change while the tunnel
-# lasts. A tunnel already failing decisively is rotated anyway, so it is not asked.
-if [ "$alive" = 1 ] && [ "$decisive" = 0 ]; then
+# lasts. A tunnel already failing decisively is rotated anyway, so it is not asked; nor
+# is one that SEEK_GL_RU keeps, since Gemini refuses every exit Google places in Russia.
+if [ "$alive" = 1 ] && [ "$decisive" = 0 ] && [ "${SEEK_GL_RU:-0}" != 1 ]; then
   gem="$(/usr/local/sbin/@P@-gemini-check)"; grc=$?
   log "gemini: $gem"
   if [ "$grc" = 1 ]; then
@@ -1221,14 +1307,24 @@ if [ "$fails" -ge "${FAIL_THRESHOLD:-2}" ] || [ "$decisive" = 1 ]; then
   c="${CONF_DIR:-/opt/@P@/config}"
   rm -rf "${c:?}"/*; mkdir -p "$c"; chown -R 1000:1000 "$c"
   systemctl start @P@.service
-  sleep 45
+  # The new exit is judged as soon as its tunnel answers — in its first seconds it reads
+  # as it will later (trigger 5) — so a decisive failure costs seconds, not five minutes.
+  # It used to wait 45 s for the tunnel; that is the most it waits now.
+  deadline=$(( $(date +%s) + 45 ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    [ "$(curl -s -o /dev/null --max-time 3 "${S[@]}" -w '%{http_code}' \
+          https://www.gstatic.com/generate_204 2>/dev/null)" = 204 ] && break
+    sleep 1
+  done
   new="$(curl -s --max-time 20 "${S[@]}" https://api.ipify.org 2>/dev/null || echo '?')"
   log "rotated: $old -> $new"
   log_tunnels
+  # Recorded against the old tunnel, so the check of the new one starts from zero.
+  printf "fails=%s\ntunnel=%s\n" "$fails" "$started" > "$STATE"
+  exec "$0"
 fi
 
-# Recorded against the tunnel this check judged: after a rotation it is the old one, so
-# the next check finds a different tunnel and starts from zero.
+# Recorded against the tunnel this check judged.
 printf "fails=%s\ntunnel=%s\n" "$fails" "$started" > "$STATE"
 WD
 chmod 755 "/usr/local/sbin/$P-watchdog"
@@ -1267,7 +1363,11 @@ status() {
   echo "watchdog  : $(systemctl is-active @P@-watchdog.timer) / $(systemctl is-enabled @P@-watchdog.timer 2>/dev/null)"
   echo "socks     : ${BIND}:${SOCKS_PORT}   (region requested: ${EGRESS_REGION:-auto})"
   [ -n "${REGION_POOL:-}" ] && echo "pool      : ${REGION_POOL}   (each rotation advances one step)"
-  [ -n "${DENY_REGIONS:-}" ] && echo "deny      : ${DENY_REGIONS}   (rejected in every mode, checked first)"
+  if [ "${SEEK_GL_RU:-0}" = 1 ]; then
+    echo "seek      : RU   (--seek-gl-ru: only an exit Google places in Russia is kept)"
+  elif [ -n "${DENY_REGIONS:-}" ]; then
+    echo "deny      : ${DENY_REGIONS}   (rejected in every mode but --seek-gl-ru, checked first)"
+  fi
   if [ "$PUBLISH_HTTP" = 1 ]; then
     echo "http      : ${BIND}:${HTTP_PORT}   (unused by xray; handy for curl -x)"
   else
@@ -1284,8 +1384,14 @@ status() {
   gl="$(curl -s --max-time 25 "${S[@]}" -H 'Accept-Language: en-US' https://www.youtube.com/ 2>/dev/null \
         | grep -oE '"GL":"[A-Z]{2}"' | head -1 | cut -d'"' -f4)"
   # The same judgement the watchdog makes, so the two never disagree.
-  case " ${DENY_REGIONS:-} " in *" ${gl:-none} "*) gl_verdict="DENIED — the watchdog will rotate" ;; *) gl_verdict="" ;; esac
-  if [ -z "$gl_verdict" ] && [ -n "$gl" ] && [ -n "$sr" ] && [ "$gl" != "$sr" ]; then
+  gl_verdict=""
+  if [ "${SEEK_GL_RU:-0}" = 1 ]; then
+    if [ "$gl" = RU ]; then gl_verdict="the verdict this tunnel looks for"
+    elif [ -n "$gl" ]; then gl_verdict="not RU — the watchdog will rotate"; fi
+  else
+    case " ${DENY_REGIONS:-} " in *" ${gl:-none} "*) gl_verdict="DENIED — the watchdog will rotate" ;; esac
+  fi
+  if [ "${SEEK_GL_RU:-0}" != 1 ] && [ -z "$gl_verdict" ] && [ -n "$gl" ] && [ -n "$sr" ] && [ "$gl" != "$sr" ]; then
     gl_verdict="does NOT match the server's $sr — the watchdog will rotate"
   fi
   # Not folded into a default expansion: an apostrophe inside it opens a quote.
@@ -1302,7 +1408,11 @@ status() {
   if [ "${IMPERSONATE_YOUTUBE:-0}" = 1 ]; then
     echo -n "youtube   : "; /usr/local/sbin/@P@-youtube-check || true
   fi
-  echo -n "gemini    : "; /usr/local/sbin/@P@-gemini-check || true
+  if [ "${SEEK_GL_RU:-0}" = 1 ]; then
+    echo "gemini    : not asked (--seek-gl-ru: Gemini refuses every exit Google places in Russia)"
+  else
+    echo -n "gemini    : "; /usr/local/sbin/@P@-gemini-check || true
+  fi
 }
 
 case "${1:-status}" in
@@ -1425,13 +1535,15 @@ Type=oneshot
 ExecStart=/usr/local/sbin/@P@-watchdog
 U2
 
+# Five minutes from the END of a run: a run that rotates goes on to check the new tunnel,
+# and the next check of a tunnel that passed or read slow comes five minutes after that.
 put "/etc/systemd/system/$P-watchdog.timer" <<'U3'
 [Unit]
-Description=Run the @P@ watchdog every 5 minutes
+Description=Run the @P@ watchdog 5 minutes after its last run ended
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=5min
+OnUnitInactiveSec=5min
 AccuracySec=30s
 
 [Install]
@@ -1444,7 +1556,14 @@ systemctl enable $P.service >/dev/null 2>&1
 # keep running with the previous parameters. The restart brings a fresh tunnel, and the
 # watchdog does not carry the old one's failures over to it.
 systemctl restart $P.service
-[ "$WATCHDOG" = 1 ] && systemctl enable --now $P-watchdog.timer
+if [ "$WATCHDOG" = 1 ]; then
+  systemctl enable --now $P-watchdog.timer
+else
+  # Off on a reinstall too, not merely left unstarted: a timer enabled before keeps
+  # firing otherwise. A run in progress is stopped with it.
+  systemctl disable --now $P-watchdog.timer >/dev/null 2>&1 || true
+  systemctl stop $P-watchdog.service >/dev/null 2>&1 || true
+fi
 
 # ------------------------------------------------------------------- verify --
 say "waiting for the tunnel"
@@ -1507,5 +1626,9 @@ OUT
 if [ "${BIND_CHANGED:-0}" = 1 ]; then
   printf '\033[1;33m    !! this run MOVED the address (%s -> %s), so the outbound above is\n' "$OLD_BIND" "$BIND"
   printf '       NOT what your panel has. Update it now, or the tunnel carries nothing.\033[0m\n'
+fi
+if [ "$SEEK_GL_RU" = 1 ]; then
+  printf '\033[1;33m    !! --seek-gl-ru: route nothing but YouTube to these outbounds. Google places\n'
+  printf '       the exit in Russia: Gemini and AI Studio refuse it.\033[0m\n'
 fi
 say "manage with:  $P {status|rotate|region <CC>|pool '<CC CC …>'|speed|logs|uninstall}"
