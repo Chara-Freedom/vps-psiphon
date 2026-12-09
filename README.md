@@ -989,13 +989,21 @@ sent to `/sorry` on each of 11 exits drawn in the US for seven tunnels within te
 minutes, and on 2 of 6 other exits.
 
 `--impersonate-youtube` makes the watchdog look for it. At every check it reads the feed
-of YouTube's own channel (about 17 KB) for the newest video, opens that video's page with
-the newest Chrome curl-impersonate knows, through the SOCKS5, and reads only the response
-head. A redirect to `/sorry` — of the feed or of the video — is exit status 3, and the
-watchdog rotates at once; 0 is a page served, 2 anything else, which never rotates, and 5
-a missing curl-impersonate. A page saying "Sign in to confirm you're not a bot" is not
-the captcha and judges nothing: for a visitor without an account it showed for both kinds
-of request on 8 of 9 exits checked that day.
+of YouTube's own channel (about 17 KB) for the newest video that is not a Short, opens
+that video's page with the newest Chrome curl-impersonate knows, through the SOCKS5, and
+reads only the response head. A redirect to `/sorry` — of the feed or of the video — is
+exit status 3, and the watchdog rotates at once; 0 is a page served, 2 anything else,
+which never rotates, and 5 a missing curl-impersonate. A page saying "Sign in to confirm
+you're not a bot" is not the captcha and judges nothing: for a visitor without an account
+it showed for both kinds of request on 8 of 9 exits checked that day.
+
+A Short is skipped because its page judges nothing either. On 2026-12-09, when the newest
+video of the channel was a Short, its page asked as `/watch?v=` answered `303` to
+`/shorts/` on 13 of 30 requests (one through each of 30 WARP accounts, six addresses),
+and `/shorts/` sent a visitor without cookies on to the consent page on each of those 13:
+neither the page nor `/sorry`, so up to 1.7 the check said nothing there. The feed links a
+Short as `/shorts/<id>` and any other video as `/watch?v=<id>`; with only Shorts in it
+the check is inconclusive.
 
 ```
 vps-psiphon-youtube-check

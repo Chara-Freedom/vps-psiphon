@@ -38,7 +38,7 @@
 # container, the image and itself.
 set -euo pipefail
 
-VERSION=1.7
+VERSION=1.8
 IMAGE="${IMAGE:-swarupsengupta2007/psiphon:latest}"
 INSTANCE=1
 # Chosen after preflight: the default address exists only once docker is running.
@@ -1048,13 +1048,17 @@ put "/usr/local/sbin/$P-youtube-check" <<'YTC'
 # The watchdog runs it with IMPERSONATE_YOUTUBE=1 only. Both requests go by curl-impersonate
 # as the newest Chrome it knows, through the SOCKS5, like the watchdog's YouTube page.
 #
-# The video is the newest one on YouTube's own channel, read from the channel's feed at
-# every run (about 17 KB). On one exit, asked five times over seven minutes, the page of
-# a current video went to the captcha every time — for plain curl too — while the page
-# of the oldest video on YouTube, asked four times in between, kept loading: a fixed old
-# video would miss it. Only the response head of the video's page is read. A page that
-# says "Sign in to confirm you're not a bot" is not the captcha and judges nothing: for a
-# visitor without an account it showed on nearly every exit measured.
+# The video is the newest one on YouTube's own channel that is not a Short, read from the
+# channel's feed at every run (about 17 KB). On one exit, asked five times over seven
+# minutes, the page of a current video went to the captcha every time — for plain curl
+# too — while the page of the oldest video on YouTube, asked four times in between, kept
+# loading: a fixed old video would miss it. A Short is skipped because its page judges
+# nothing: asked as /watch?v=, it answered 303 to /shorts/ on 13 of 30 requests (30 WARP
+# accounts), and /shorts/ sent a visitor without cookies on to the consent page on each of
+# those 13. The feed links a Short as /shorts/<id> and any other video as /watch?v=<id>.
+# Only the response head of the video's page is read. A page that says "Sign in to confirm
+# you're not a bot" is not the captcha and judges nothing: for a visitor without an
+# account it showed on nearly every exit measured.
 set -uo pipefail
 [ -r /etc/default/@P@ ] && . /etc/default/@P@
 S=(--socks5-hostname "${BIND:-127.0.0.1}:${SOCKS_PORT:-1080}")
@@ -1073,10 +1077,10 @@ SORRY='^location: *https://[^/]*(google\.[a-z.]+|youtube\.com)/sorry/'
 if grep -qiE "$SORRY" "$d/fhead" 2>/dev/null; then
   echo "CAPTCHA — Google sends a browser on this exit to /sorry (YouTube's feed)"; exit 3
 fi
-id="$(grep -oE '<yt:videoId>[A-Za-z0-9_-]{11}<' "$d/feed" 2>/dev/null | head -1 | cut -c13-23)"
+id="$(grep -oE '/watch\?v=[A-Za-z0-9_-]{11}"' "$d/feed" 2>/dev/null | head -1 | cut -c10-20)"
 if [ -z "$id" ]; then
   fc="$(sed -n '1s/^HTTP[^ ]* \([0-9]*\).*/\1/p' "$d/fhead" 2>/dev/null)"
-  echo "inconclusive (the feed answered ${fc:-nothing}, without a video)"; exit 2
+  echo "inconclusive (the feed answered ${fc:-nothing}, without a video that is not a Short)"; exit 2
 fi
 
 # Its body is cut after the first byte: only the response head decides.
