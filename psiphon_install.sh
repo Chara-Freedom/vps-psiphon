@@ -7,19 +7,21 @@
 # from an earlier install. `vps-psiphon update [--force]` is what keeps: it runs the
 # latest release with --update, which takes every setting from the last install.
 #
-# The tunnel runs as a container on the host's network. One tunnel serves two paths to
-# xray: a SOCKS5 on a host-private address, and a packet path — a tun device xray sends
-# into by binding a connection to the device's address. Both leave from the same exit.
-# Psiphon's servers close a SOCKS connection after 30 s without a byte; the packet path
-# has no such cut. systemd owns the lifecycle, and a watchdog rotates the tunnel when
-# the exit stops being usable.
+# The tunnel runs as a container on the host's network, and an instance gives xray one
+# path into it. By default that is the packet path: a tun device xray sends into by
+# binding a connection to the device's address. With --socks it is a SOCKS5 on a
+# host-private address instead. Psiphon's servers close a SOCKS connection after 30 s
+# without a byte, and a model working on a hard task can stay silent longer; the packet
+# path has no such cut, and it holds up better under hundreds of connections. The SOCKS5 is
+# for a host or an xray the packet path does not suit. systemd owns the lifecycle, and a watchdog rotates the tunnel
+# when the exit stops being usable.
 #
 # Installs, for the first instance (--instance N adds -N to every name below: each
 # instance is a separate tunnel with its own files, units and CLI):
 #   /etc/default/vps-psiphon                    parameters
 #   /usr/local/sbin/vps-psiphon-run             container launcher (systemd ExecStart);
-#                                               brings up the tun device vps-psiphon,
-#                                               10.9.N.2, and the rule that routes it
+#                                               without --socks brings up the tun device
+#                                               vps-psiphon, 10.9.N.2, and its rule
 #   /usr/local/sbin/vps-psiphon-watchdog        liveness + burned-exit detector
 #   /usr/local/sbin/vps-psiphon-gemini-check    asks Gemini itself whether it serves the exit
 #   /usr/local/sbin/vps-psiphon-youtube-check   with --impersonate-youtube: asks YouTube
@@ -38,9 +40,12 @@
 # container, the image and itself.
 set -euo pipefail
 
-VERSION=1.9
+VERSION=2.0
 IMAGE="${IMAGE:-swarupsengupta2007/psiphon:latest}"
 INSTANCE=1
+# The one path of this instance, packet or socks. Empty until it is settled below: from
+# a flag, from the last install, or packet for a new one.
+MODE=""
 # Chosen after preflight: the default address exists only once docker is running.
 BIND="${BIND:-}"
 
@@ -74,6 +79,15 @@ usage() {
 psiphon_install.sh $VERSION [options]
 A run installs afresh, with these flags and the defaults; it keeps nothing from an
 earlier install. To update and keep the settings: vps-psiphon update [--force].
+  --packet             xray reaches the tunnel by the packet path: a tun device it
+                       binds its connections to. The default. A connection may stay
+                       silent as long as a model thinks, and the tunnel stays
+                       responsive under hundreds of connections. Needs xray on the
+                       host's network and Linux 5.7+.
+  --socks              xray reaches the tunnel through a SOCKS5 instead: for an xray
+                       off the host's network, an older kernel, or an outbound you
+                       do not want to change. Psiphon's servers close a connection
+                       silent for 30 s, which breaks off a long answer of a model.
   --region CC[,CC…]    egress country (ISO 3166-1 alpha-2). Empty = auto, the
                        fastest server in any country. Several, comma-separated,
                        form a POOL: every rotation advances to the next country,
@@ -86,13 +100,14 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
   --instance N         which tunnel on this host, 1-99, default 1. Each instance is
                        a separate tunnel with its own exit, watchdog and CLI; N > 1
                        adds -N to every name (vps-psiphon-2, its units and files),
-                       and its ports default to 1080+N-1 and 8080+N-1.
-  --socks-port N       SOCKS5 port for xray, default 1080. Refused if taken —
-                       xray's outbound names this port, so it is never moved.
-  --http-port N        HTTP proxy port, default 8080. Nothing here consumes it,
-                       so a taken default moves to the next free port; a port
-                       you name explicitly is refused instead.
-  --no-http            do not run the HTTP proxy
+                       and its ports default to 1080+N-1 and 8080+N-1. Each has its
+                       own exit: one for Gemini, another for YouTube.
+  --socks-port N       with --socks: SOCKS5 port for xray, default 1080. Refused if
+                       taken — xray's outbound names this port, so it is never moved.
+  --http-port N        with --socks: HTTP proxy port, default 8080. Nothing here
+                       consumes it, so a taken default moves to the next free port; a
+                       port you name explicitly is refused instead.
+  --no-http            with --socks: do not run the HTTP proxy
   --deny-regions 'CC…' countries the exit must never be in, space or comma
                        separated. Default: RU BY IR SY CU KP CN VE. Checked in
                        every mode but --seek-gl-ru, before anything else. Empty
@@ -101,10 +116,12 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
                        about 35 GB a month through the tunnel. 0 judges the rate
                        of the YouTube page instead, at no extra traffic — for a
                        host with metered or scarce traffic.
-  --tunnel-pool N      legacy: tunnels this instance keeps open at once, 1-32,
-                       default 1 (Psiphon's TunnelPoolSize). New connections spread
-                       over them, so one user may leave from several addresses at
-                       once. To split a heavy load, prefer --instance.
+  --tunnel-pool N      legacy, with --socks: tunnels this instance keeps open at
+                       once, 1-32, default 1 (Psiphon's TunnelPoolSize), all in one
+                       country. New connections spread over them, so one user may
+                       leave from several addresses at once, a check of the watchdog
+                       sees one tunnel, and a rotation restarts them all. To divide
+                       a heavy load, prefer --instance.
   --impersonate-youtube
                        install curl-impersonate and let the watchdog open the page
                        of a current YouTube video with a browser's TLS handshake.
@@ -127,14 +144,15 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
                        second in a row, five minutes later. Every other failure
                        rotates at the first anyway. The price: about half of the
                        slow tunnels would have recovered by the second check.
-  --bind ADDR          host address the SOCKS5 and HTTP proxies listen on. Default:
-                       the docker0 gateway (usually 172.17.0.1), which both the
-                       host and containers on the default bridge reach. It must be
+  --bind ADDR          with --socks: host address the SOCKS5 and HTTP proxies
+                       listen on. Default: the docker0 gateway (usually
+                       172.17.0.1), which both the host and containers on the
+                       default bridge reach. It must be
                        the first IPv4 address of its interface: Psiphon listens on
                        an interface's first address. Any address is accepted, a
                        public one included; its access control is then yours.
-  --bind-loopback      listen on 127.0.0.1 instead: narrower — containers on the
-                       default bridge cannot reach it. Neither default is
+  --bind-loopback      with --socks: listen on 127.0.0.1 instead: narrower —
+                       containers on the default bridge cannot reach it. Neither default is
                        reachable from outside.
   --image REF          container image, default swarupsengupta2007/psiphon:latest
   --no-watchdog        run without the watchdog: its timer is stopped and disabled,
@@ -145,7 +163,9 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
   --update             reinstall this instance with every setting its last install
                        stored: the flags given then, the pool's current country and
                        the values edited in /etc/default/vps-psiphon. What
-                       vps-psiphon update runs; takes no other flag but --instance
+                       vps-psiphon update runs; takes no other flag but --instance —
+                       and, over an install older than 2.0, --packet or --socks:
+                       those had both paths, and which one to keep is your choice
 U
 }
 
@@ -158,6 +178,8 @@ while [ $# -gt 0 ]; do
       EGRESS_REGION="${REGION_POOL%% *}"
       [ "$REGION_POOL" = "$EGRESS_REGION" ] && REGION_POOL=""
       REGION_POOL_SET=1; shift 2 ;;
+    --packet)        MODE=packet; shift ;;
+    --socks)         MODE=socks;  shift ;;
     --device-region) DEVICE_REGION="${2:-}"; shift 2 ;;
     --instance)      INSTANCE="${2:-}"; shift 2 ;;
     --socks-port)    SOCKS_PORT="${2:?}"; SOCKS_PORT_SET=1; shift 2 ;;
@@ -214,7 +236,7 @@ ENVF="/etc/default/$P"
 SOCKS_PORT="${SOCKS_PORT:-$((1079 + INSTANCE))}"
 HTTP_PORT="${HTTP_PORT:-$((8079 + INSTANCE))}"
 if [ "$INSTANCE" = 1 ]; then OUT_TAG=psiphon-out; else OUT_TAG="psiphon-out-$INSTANCE"; fi
-# The packet path: a tun device named after the instance, an address on it, and a rule
+# The packet path (not with --socks): a tun device named after the instance, an address on it, and a rule
 # that sends whatever leaves from that address into it — xray binds its outbound there.
 # Nothing else is routed into the device: Psiphon's server takes the client's address
 # from the first packet of a session and sends every reply there, so one packet with
@@ -225,17 +247,71 @@ TUN_ADDR="10.9.$INSTANCE.2"
 TUN_TABLE=$((5100 + INSTANCE))
 if [ "$INSTANCE" = 1 ]; then TUN_TAG=psiphon-tun; else TUN_TAG="psiphon-tun-$INSTANCE"; fi
 
+stored() { sed -n "s/^$1=//p" "$ENVF" | head -1 | tr -d "'"; }
+
+# --------------------------------------------------------------------- path --
+# One path per instance. Through 1.3 an instance had a SOCKS5, from 1.4 to 1.9 a packet
+# path beside it, and which of them xray uses is written nowhere this installer can
+# read. Taking one away unasked would cut xray off without a word, so over such an
+# install the owner names the path, and until then nothing is changed.
+OLD_INSTALL=0; OLD_MODE=""
+if [ -r "$ENVF" ]; then OLD_INSTALL=1; OLD_MODE="$(stored MODE)"; fi
+choose_path() {
+  local run port open
+  run="bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh) --update --instance $INSTANCE"
+  port="$(stored SOCKS_PORT)"
+  open="$(ss -tnH state established "( sport = :${port:-1080} )" 2>/dev/null | wc -l | tr -d ' ' || true)"
+  cat >&2 <<T
+
+vps-psiphon $VERSION needs one choice from you. Nothing was changed: $P runs as before.
+
+Through 1.3 an instance gave xray a SOCKS5, from 1.4 on a packet path beside it. From 2.0
+on it has one of the two, and only you know which one your xray uses.
+
+  The packet path — what a new install gets. For Gemini, AI Studio, Antigravity.
+      Psiphon's servers close a SOCKS5 connection on which nothing has moved for 30
+      seconds, and no setting on this side changes that. A model can stay silent longer
+      while it works on a hard task; the connection is then cut, and the answer with it.
+      Measured with an idle connection to Antigravity's API host: closed after 28-30 s
+      through the SOCKS5 of seven tunnels, still open at the end of every test, 120-200 s,
+      on the packet path. This project is first of all a way to Google's AI, so the packet
+      path is the default. It also held up better under load: with 300 downloads at once,
+      new connections went on being answered where the SOCKS5 often fell silent.
+
+  The SOCKS5 — for an xray that is not on the host's network, for a kernel older than 5.7,
+      or if you want to change nothing in xray now.
+
+To keep the SOCKS5, with nothing to change in xray:
+
+$run --socks
+
+To move to the packet path:
+
+$run --packet
+
+It prints a new outbound. Put it in place of the one with "protocol": "socks": until you
+do, xray carries nothing through this tunnel. If your outbound already has
+"sendThrough": "$TUN_ADDR", you are on the packet path, and nothing changes in xray.
+
+Both keep every other setting. Connections open through the SOCKS5 right now: ${open:-?}
+T
+  exit 1
+}
+if [ "$OLD_INSTALL" = 1 ] && [ -z "$OLD_MODE" ] && [ -z "$MODE" ]; then choose_path; fi
+
 # ------------------------------------------------------------------- update --
 # --update reinstalls with every setting the last install of this instance stored: the
 # flags given then, the pool's current country, and the values edited in the env file
 # by hand. Anything else on the command line would be a second source of settings, so
-# nothing but --instance goes with it.
+# nothing but --instance goes with it — and the path, where the last install stored none.
 if [ "$UPDATE" = 1 ]; then
-  OTHER="$(printf '%s\n' $SEEN_FLAGS | grep -vxE -- '--update|--instance|[0-9]+' | tr '\n' ' ' || true)"
+  ALLOWED='--update|--instance|[0-9]+'
+  [ -n "$OLD_MODE" ] || ALLOWED="$ALLOWED|--packet|--socks"
+  OTHER="$(printf '%s\n' $SEEN_FLAGS | grep -vxE -- "$ALLOWED" | tr '\n' ' ' || true)"
   [ -z "$OTHER" ] || die "--update keeps the stored settings and takes no other flag but --instance (given: $OTHER).
        To change a setting, install afresh with the full set of flags."
   [ -r "$ENVF" ] || die "--update: $ENVF is missing — instance $INSTANCE is not installed, so there is nothing to keep."
-  stored() { sed -n "s/^$1=//p" "$ENVF" | head -1 | tr -d "'"; }
+  [ -n "$OLD_MODE" ] && MODE="$OLD_MODE"
   V="$(stored IMAGE)";         [ -n "$V" ] && IMAGE="$V"
   V="$(stored BIND)";          [ -n "$V" ] && BIND="$V"
   V="$(stored SOCKS_PORT)";    [ -n "$V" ] && SOCKS_PORT="$V"
@@ -249,7 +325,7 @@ if [ "$UPDATE" = 1 ]; then
   BULK_TEST_MB="$(stored BULK_TEST_MB)"
   # 8 was the default until it halved to 4; only a value set by hand is kept.
   [ "$BULK_TEST_MB" = 8 ] && BULK_TEST_MB=""
-  TUNNEL_POOL="$(stored TUNNEL_POOL_SIZE)"
+  [ "$MODE" = socks ] && TUNNEL_POOL="$(stored TUNNEL_POOL_SIZE)"
   MIN_THROUGHPUT="$(stored MIN_THROUGHPUT_KBPS)"
   V="$(stored IMPERSONATE_YOUTUBE)"; [ -n "$V" ] && IMPERSONATE_YOUTUBE="$V"
   V="$(stored IMPERSONATE_GEMINI)"
@@ -265,6 +341,8 @@ if [ "$UPDATE" = 1 ]; then
   fi
   WATCHDOG="$V"
 fi
+MODE="${MODE:-packet}"
+case "$MODE" in packet|socks) ;; *) die "MODE=$MODE in $ENVF: it is packet or socks" ;; esac
 
 # Writes stdin to $1 with @P@ replaced by the prefix. The scripts below stay in quoted
 # heredocs — nothing in them expands at install time — and only the prefix is filled in.
@@ -276,21 +354,26 @@ command -v docker >/dev/null || die "docker is not installed"
 docker info >/dev/null 2>&1 || die "docker daemon is not running"
 command -v curl >/dev/null || die "curl is not installed"
 command -v ip >/dev/null || die "ip (iproute2) is not installed"
-[ -c /dev/net/tun ] || modprobe tun 2>/dev/null || true
-[ -c /dev/net/tun ] || die "/dev/net/tun is missing: the packet path needs a tun device"
-# The client runs unprivileged and binds its own dials to the public interface; an
-# unprivileged SO_BINDTODEVICE needs Linux 5.7.
-KV="$(uname -r)"; KMAJ="${KV%%.*}"; KMIN="${KV#*.}"; KMIN="${KMIN%%[!0-9]*}"
-if [ "${KMAJ:-0}" -lt 5 ] || { [ "${KMAJ:-0}" = 5 ] && [ "${KMIN:-0}" -lt 7 ]; }; then
-  die "kernel $KV: Linux 5.7 or newer is needed — the client, running unprivileged, binds its dials to the public interface"
+if [ "$MODE" = packet ]; then
+  [ -c /dev/net/tun ] || modprobe tun 2>/dev/null || true
+  [ -c /dev/net/tun ] || die "/dev/net/tun is missing: the packet path needs a tun device.
+       A host that cannot have one can still run the SOCKS5: --socks"
+  # The client runs unprivileged and binds its own dials to the public interface; an
+  # unprivileged SO_BINDTODEVICE needs Linux 5.7.
+  KV="$(uname -r)"; KMAJ="${KV%%.*}"; KMIN="${KV#*.}"; KMIN="${KMIN%%[!0-9]*}"
+  if [ "${KMAJ:-0}" -lt 5 ] || { [ "${KMAJ:-0}" = 5 ] && [ "${KMIN:-0}" -lt 7 ]; }; then
+    die "kernel $KV: the packet path needs Linux 5.7 or newer — the client, running unprivileged, binds its dials to the public interface.
+       On this kernel the SOCKS5 still works: --socks"
+  fi
+  # The packet path's address must be free on this host, or the rule routes someone
+  # else's traffic into the tunnel.
+  TUN_CLASH="$(ip -o -4 addr show 2>/dev/null \
+               | awk -v a="10.9.$INSTANCE." -v d="$TUN_DEV" 'index($4, a) == 1 && $2 != d {print $2; exit}')"
+  [ -z "$TUN_CLASH" ] || die "10.9.$INSTANCE.0/24 is already in use on $TUN_CLASH; the packet path of instance $INSTANCE needs $TUN_ADDR"
 fi
-# The packet path's address must be free on this host, or the rule routes someone else's
-# traffic into the tunnel.
-TUN_CLASH="$(ip -o -4 addr show 2>/dev/null \
-             | awk -v a="10.9.$INSTANCE." -v d="$TUN_DEV" 'index($4, a) == 1 && $2 != d {print $2; exit}')"
-[ -z "$TUN_CLASH" ] || die "10.9.$INSTANCE.0/24 is already in use on $TUN_CLASH; the packet path of instance $INSTANCE needs $TUN_ADDR"
 
 # ------------------------------------------------------------- bind address --
+# With --socks only; on the packet path the client listens on nothing.
 # The container runs on the host's network, so the client itself listens on the host:
 # on the docker0 gateway by default, which the host and containers on the default bridge
 # both reach, or on 127.0.0.1. Nothing is published through docker. Both lookups end in
@@ -303,13 +386,13 @@ docker_gateway() {
                       -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' 2>/dev/null || true)"
   printf '%s' "$g"
 }
-if [ -z "$BIND" ]; then
+if [ "$MODE" = socks ] && [ -z "$BIND" ]; then
   BIND="$(docker_gateway)"
   [ -n "$BIND" ] || BIND=127.0.0.1   # no docker0: loopback still works
 fi
 # Psiphon takes an interface, not an address, and listens on its first IPv4 address; no
 # interface means 127.0.0.1. The launcher repeats this on every start.
-if [ "$BIND" != 127.0.0.1 ]; then
+if [ "$MODE" = socks ] && [ "$BIND" != 127.0.0.1 ]; then
   BIND_IF="$(ip -o -4 addr show 2>/dev/null | awk -v a="$BIND" '{split($4, x, "/"); if (x[1] == a) {print $2; exit}}' || true)"
   [ -n "$BIND_IF" ] || die "no interface on this host has the address $BIND"
   BIND_FIRST="$(ip -o -4 addr show dev "$BIND_IF" 2>/dev/null | awk '{split($4, x, "/"); print x[1]; exit}' || true)"
@@ -384,17 +467,28 @@ from() { if [ "$UPDATE" = 1 ]; then echo "stored"; elif [ "$1" = 1 ]; then echo 
 CONFLICTS=""
 conflict() { CONFLICTS="$CONFLICTS
    - $*"; }
-for pair in "--bind --bind-loopback"; do
+for pair in "--packet --socks" "--bind --bind-loopback"; do
   read -r a b <<<"$pair"
   case "$SEEN_FLAGS" in *" $a "*) case "$SEEN_FLAGS" in *" $b "*)
     conflict "$a and $b in one run: give only the one you mean." ;; esac ;; esac
 done
+# The packet path has no proxy to set up and runs over one tunnel: Psiphon's client refuses
+# a config with a tun device and a pool of more than one.
+if [ "$MODE" = packet ]; then
+  SOCKS_ONLY=""
+  for f in --socks-port --http-port --no-http --bind --bind-loopback --tunnel-pool; do
+    case "$SEEN_FLAGS" in *" $f "*) SOCKS_ONLY="$SOCKS_ONLY $f" ;; esac
+  done
+  case "$SEEN_FLAGS" in *" --packet "*) MFROM="given now" ;; *) MFROM="the default" ;; esac
+  [ -n "$SOCKS_ONLY" ] && conflict "the packet path ($MFROM) with$SOCKS_ONLY: these set up the SOCKS5, and this
+     instance would have none. Add --socks to run the SOCKS5, or leave them out."
+fi
 # A port for a proxy that is off would be ignored without a word.
-[ "$HTTP_PORT_SET" = 1 ] && [ "$PUBLISH_HTTP" = 0 ] && conflict "--http-port $HTTP_PORT while the HTTP proxy is off (--no-http, $(from "$PUBLISH_HTTP_SET")):
+[ "$MODE" = socks ] && [ "$HTTP_PORT_SET" = 1 ] && [ "$PUBLISH_HTTP" = 0 ] && conflict "--http-port $HTTP_PORT while the HTTP proxy is off (--no-http, $(from "$PUBLISH_HTTP_SET")):
      the port would be ignored. Leave out one of the two."
 # The client listens on both ports itself, and cannot take one port twice; the check for
 # taken ports below sees only other listeners.
-if [ "$PUBLISH_HTTP" = 1 ] && [ "$SOCKS_PORT" = "$HTTP_PORT" ]; then
+if [ "$MODE" = socks ] && [ "$PUBLISH_HTTP" = 1 ] && [ "$SOCKS_PORT" = "$HTTP_PORT" ]; then
   if [ "$UPDATE" = 1 ]; then PFROM="stored"; elif [ "$SOCKS_PORT_SET" = 1 ] || [ "$HTTP_PORT_SET" = 1 ]; then PFROM="given now"; else PFROM="the default"; fi
   conflict "SOCKS and HTTP on one port, $SOCKS_PORT ($PFROM): the client cannot listen on both.
      Choose another with --http-port or --socks-port, or drop HTTP with --no-http."
@@ -438,7 +532,8 @@ if [ -n "$CONFLICTS" ]; then
 fi
 
 # On a reinstall our own container holds the port — that is not a conflict.
-SOCKS_HOLDER="$(port_conflict "$SOCKS_PORT" "$BIND" || true)"
+SOCKS_HOLDER=""
+[ "$MODE" = socks ] && SOCKS_HOLDER="$(port_conflict "$SOCKS_PORT" "$BIND" || true)"
 if [ -n "$SOCKS_HOLDER" ]; then
   if [ "$SOCKS_HOLDER" = "container '$NAME'" ]; then
     say "port $SOCKS_PORT held by the existing '$NAME' container — reinstalling over it"
@@ -452,7 +547,7 @@ if [ -n "$SOCKS_HOLDER" ]; then
   fi
 fi
 
-if [ "$PUBLISH_HTTP" = 1 ]; then
+if [ "$MODE" = socks ] && [ "$PUBLISH_HTTP" = 1 ]; then
   HTTP_HOLDER="$(port_conflict "$HTTP_PORT" "$BIND" || true)"
   if [ -n "$HTTP_HOLDER" ] && [ "$HTTP_HOLDER" != "container '$NAME'" ]; then
     if [ "$HTTP_PORT_SET" = 1 ]; then
@@ -470,23 +565,30 @@ if [ "$PUBLISH_HTTP" = 1 ]; then
   fi
 fi
 
-# 127.0.0.1 in the outbound means "this container" unless xray runs on host networking,
-# and the packet path needs host networking outright: xray binds its connections to the
-# tun device's address, which exists only in the host's namespace.
+# The packet path needs xray on host networking: it binds its connections to the tun
+# device's address, which exists only in the host's namespace. With --socks, 127.0.0.1 in
+# the outbound means "this container" unless xray runs on host networking.
+XRAY_UNREACHED=0
 XRAY_CT="$(docker ps --format '{{.Names}}' | grep -iE 'remnanode|xray' | head -1 || true)"
 if [ -n "$XRAY_CT" ]; then
   NETMODE="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$XRAY_CT" 2>/dev/null || echo '?')"
   if [ "$NETMODE" != "host" ]; then
-    echo
-    echo "  !! container '$XRAY_CT' runs with NetworkMode=$NETMODE, not host."
-    echo "     The packet path ($TUN_ADDR) will NOT work from it: that address exists"
-    echo "     only on the host. The SOCKS5 on the gateway address still will."
-    if [ "$BIND" = "127.0.0.1" ]; then
-      echo "     127.0.0.1:$SOCKS_PORT will NOT be reachable from xray either."
+    if [ "$MODE" = packet ]; then
+      XRAY_UNREACHED=1
+      echo
+      echo "  !! container '$XRAY_CT' runs with NetworkMode=$NETMODE, not host."
+      echo "     The packet path ($TUN_ADDR) will NOT work from it: that address exists"
+      echo "     only on the host. Put that container on the host's network, or install"
+      echo "     with --socks: the SOCKS5 is reachable from it."
+      echo
+    elif [ "$BIND" = "127.0.0.1" ]; then
+      echo
+      echo "  !! container '$XRAY_CT' runs with NetworkMode=$NETMODE, not host."
+      echo "     127.0.0.1:$SOCKS_PORT will NOT be reachable from xray."
       echo "     Drop --bind-loopback: the default gateway address is reachable"
       echo "     from both, and needs no change to that container."
+      echo
     fi
-    echo
   fi
 fi
 
@@ -503,8 +605,13 @@ if [ -z "$DEVICE_REGION" ]; then
   [ -n "$DEVICE_REGION" ] || DEVICE_REGION="US"
 fi
 
-if [ "$PUBLISH_HTTP" = 1 ]; then HTTP_DESC="$BIND:$HTTP_PORT"; else HTTP_DESC="off"; fi
-say "vps-psiphon $VERSION  image=$IMAGE  egress=${EGRESS_REGION:-auto}  device=$DEVICE_REGION  socks=$BIND:$SOCKS_PORT  http=$HTTP_DESC  packet=$TUN_DEV $TUN_ADDR"
+if [ "$MODE" = packet ]; then
+  PATH_DESC="packet=$TUN_DEV $TUN_ADDR"
+else
+  if [ "$PUBLISH_HTTP" = 1 ]; then HTTP_DESC="$BIND:$HTTP_PORT"; else HTTP_DESC="off"; fi
+  PATH_DESC="socks=$BIND:$SOCKS_PORT  http=$HTTP_DESC"
+fi
+say "vps-psiphon $VERSION  image=$IMAGE  egress=${EGRESS_REGION:-auto}  device=$DEVICE_REGION  $PATH_DESC"
 [ "$UPDATE" = 1 ] && say "--update: every setting is the one the last install stored"
 [ "$SEEK_GL_RU" = 1 ] && say "seeking an exit Google places in Russia (--seek-gl-ru): any other verdict rotates, Gemini is not asked"
 
@@ -646,8 +753,23 @@ done
 
 # A moved address leaves the panel's outbound dialing one nobody listens on — a tunnel
 # that reads healthy and carries nothing. Warned here and again beside the outbound.
+#
+# A path that goes away does the same. An install before 2.0 had both, and the owner has
+# named the one to keep; a later one without --socks goes back to the default.
+PATH_GONE=""
+if [ "$OLD_INSTALL" = 1 ] && [ "$OLD_MODE" != "$MODE" ]; then
+  if [ "$MODE" = packet ]; then PATH_GONE="the SOCKS5"; PATH_OLD="$(stored BIND):$(stored SOCKS_PORT)"
+  elif [ -n "$(stored TUN_ADDR)" ]; then PATH_GONE="the packet path"; PATH_OLD="$(stored TUN_ADDR)"; fi
+fi
+if [ -n "$PATH_GONE" ]; then
+  echo
+  printf '\033[1;33m  !! %s of this instance (%s) goes away\033[0m\n' "$PATH_GONE" "$PATH_OLD"
+  echo "     An xray outbound that uses it will carry nothing until you replace it with"
+  echo "     the one printed at the end of this run."
+  echo
+fi
 OLD_BIND=""
-[ -r "$ENVF" ] && OLD_BIND="$(sed -n 's/^BIND=//p' "$ENVF")"
+[ "$MODE" = socks ] && [ -r "$ENVF" ] && OLD_BIND="$(sed -n 's/^BIND=//p' "$ENVF")"
 BIND_CHANGED=0
 if [ -n "$OLD_BIND" ] && [ "$OLD_BIND" != "$BIND" ]; then
   BIND_CHANGED=1
@@ -659,7 +781,7 @@ if [ -n "$OLD_BIND" ] && [ "$OLD_BIND" != "$BIND" ]; then
   echo
 fi
 OLD_SOCKS=""
-[ -r "$ENVF" ] && OLD_SOCKS="$(sed -n 's/^SOCKS_PORT=//p' "$ENVF")"
+[ "$MODE" = socks ] && [ -r "$ENVF" ] && OLD_SOCKS="$(sed -n 's/^SOCKS_PORT=//p' "$ENVF")"
 SOCKS_CHANGED=0
 if [ -n "$OLD_SOCKS" ] && [ "$OLD_SOCKS" != "$SOCKS_PORT" ]; then
   SOCKS_CHANGED=1
@@ -669,6 +791,29 @@ if [ -n "$OLD_SOCKS" ] && [ "$OLD_SOCKS" != "$SOCKS_PORT" ]; then
   echo "     Update the outbound printed at the end of this run."
   echo "     To stay where you are instead: re-run with --socks-port $OLD_SOCKS"
   echo
+fi
+
+# The settings of the one path this instance has: nothing is written that nothing reads.
+if [ "$MODE" = packet ]; then
+  PATH_ENV="# The packet path: xray binds its outbound to TUN_ADDR, and whatever leaves from that
+# address goes into the tun device TUN_DEV, by a rule that points at the routing table
+# TUN_TABLE. Derived from the instance number.
+MODE=packet
+TUN_DEV=$TUN_DEV
+TUN_ADDR=$TUN_ADDR
+TUN_TABLE=$TUN_TABLE"
+else
+  PATH_ENV="# The SOCKS5, and an HTTP proxy beside it unless PUBLISH_HTTP is 0.
+MODE=socks
+BIND=$BIND
+SOCKS_PORT=$SOCKS_PORT
+HTTP_PORT=$HTTP_PORT
+PUBLISH_HTTP=$PUBLISH_HTTP
+# Legacy. Tunnels the client keeps open at once (Psiphon's TunnelPoolSize), 1-32, all in
+# one country. New connections spread over them. The price: one user leaves from several
+# addresses at once, each check of the watchdog sees whichever tunnel takes its
+# connections, and a rotation restarts them all. Separate instances divide a load better.
+TUNNEL_POOL_SIZE=$TUNNEL_POOL"
 fi
 
 # Unquoted heredoc, for the values — so nothing below may contain a backtick or a
@@ -684,18 +829,10 @@ VERSION=$VERSION
 INSTANCE=$INSTANCE
 IMAGE=$IMAGE
 NAME=$NAME
-BIND=$BIND
-SOCKS_PORT=$SOCKS_PORT
-HTTP_PORT=$HTTP_PORT
-PUBLISH_HTTP=$PUBLISH_HTTP
+$PATH_ENV
 EGRESS_REGION=$EGRESS_REGION
 DEVICE_REGION=$DEVICE_REGION
 CONF_DIR=$CONF_DIR
-# The packet path: the tun device, its address — the one xray's outbound binds to — and
-# the routing table its rule points at. Derived from the instance number.
-TUN_DEV=$TUN_DEV
-TUN_ADDR=$TUN_ADDR
-TUN_TABLE=$TUN_TABLE
 # FAIL_THRESHOLD slow checks in a row rotate a slow tunnel; a dead or stalled tunnel,
 # a country failure and a Gemini refusal rotate at once. In a row, not within a window:
 # at the floor a degraded tunnel fails every check, while a passing check between two
@@ -728,13 +865,6 @@ MIN_THROUGHPUT_KBPS=$MIN_THROUGHPUT
 # about five seconds. About 35 GB a month at 4 MB every 5 minutes; 0 judges the YouTube
 # page instead, at no extra traffic — for a host whose traffic is metered or scarce.
 BULK_TEST_MB=$BULK_TEST_MB
-# Legacy. Tunnels the client keeps open at once (Psiphon's TunnelPoolSize), 1-32. New
-# connections spread over them: a busy node no longer queues behind one server, and a
-# tunnel that dies takes only its share. The price: one user leaves from several
-# addresses at once, and each check of the watchdog sees whichever tunnel takes its
-# connections. Separate instances split a heavy load better. 1 = Psiphon's own default,
-# one tunnel.
-TUNNEL_POOL_SIZE=$TUNNEL_POOL
 # 1: the watchdog opens the page of a current YouTube video with curl-impersonate,
 # installed in /opt/$P/curl-impersonate, so it carries a browser's TLS handshake, and
 # rotates at once if Google sends it to its captcha on www.google.com/sorry. 0: YouTube's
@@ -776,22 +906,23 @@ set -euo pipefail
 . /etc/default/@P@
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 
-# The packet path. The device is persistent and owned by the client's user, so the client
-# opens it unprivileged and it outlives a restart: a rotation changes the tunnel behind
-# it, not the address xray binds to. Only traffic leaving from that address is routed
-# into it — never a default route, see TUN_DEV in the installer. Idempotent: after a
-# reboot it is built again, on every other start it is already there.
-ip link show "$TUN_DEV" >/dev/null 2>&1 || ip tuntap add dev "$TUN_DEV" mode tun user 1000 group 1000
-ip addr replace "$TUN_ADDR/30" dev "$TUN_DEV"
-ip link set "$TUN_DEV" up
-ip rule show pref "$TUN_TABLE" | grep -q . || ip rule add from "$TUN_ADDR" lookup "$TUN_TABLE" pref "$TUN_TABLE"
-ip route replace default dev "$TUN_DEV" table "$TUN_TABLE"
-# The client's own dials leave through the public interface, bound to it.
-WAN="$(ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
-[ -n "$WAN" ] || { echo "@P@-run: no default IPv4 route, so no public interface to bind the client's dials to" >&2; exit 1; }
-# Psiphon listens on an interface's first IPv4 address; no interface means 127.0.0.1.
 LISTEN=""
-if [ "$BIND" != 127.0.0.1 ]; then
+if [ "$MODE" = packet ]; then
+  # The packet path. The device is persistent and owned by the client's user, so the client
+  # opens it unprivileged and it outlives a restart: a rotation changes the tunnel behind
+  # it, not the address xray binds to. Only traffic leaving from that address is routed
+  # into it — never a default route, see TUN_DEV in the installer. Idempotent: after a
+  # reboot it is built again, on every other start it is already there.
+  ip link show "$TUN_DEV" >/dev/null 2>&1 || ip tuntap add dev "$TUN_DEV" mode tun user 1000 group 1000
+  ip addr replace "$TUN_ADDR/30" dev "$TUN_DEV"
+  ip link set "$TUN_DEV" up
+  ip rule show pref "$TUN_TABLE" | grep -q . || ip rule add from "$TUN_ADDR" lookup "$TUN_TABLE" pref "$TUN_TABLE"
+  ip route replace default dev "$TUN_DEV" table "$TUN_TABLE"
+  # The client's own dials leave through the public interface, bound to it.
+  WAN="$(ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+  [ -n "$WAN" ] || { echo "@P@-run: no default IPv4 route, so no public interface to bind the client's dials to" >&2; exit 1; }
+# Psiphon listens on an interface's first IPv4 address; no interface means 127.0.0.1.
+elif [ "$BIND" != 127.0.0.1 ]; then
   LISTEN="$(ip -o -4 addr show 2>/dev/null | awk -v a="$BIND" '{split($4, x, "/"); if (x[1] == a) {print $2; exit}}')"
   first="$(ip -o -4 addr show dev "${LISTEN:-none}" 2>/dev/null | awk '{split($4, x, "/"); print x[1]; exit}')"
   if [ -z "$LISTEN" ] || [ "$first" != "$BIND" ]; then
@@ -800,11 +931,17 @@ if [ "$BIND" != 127.0.0.1 ]; then
   fi
 fi
 
-# Psiphon's window per connection, in 32 KB blocks. Its default, 4 (128 KB), caps one
+# Psiphon's window per SOCKS5 connection, in 32 KB blocks. Its default, 4 (128 KB), caps one
 # connection at about a window per round trip — ~20 Mbit/s over a 30 ms tunnel, however
 # idle the tunnel is. 32 (1 MB) measured 5-14x faster per connection with no added wait
 # for a small request behind eight downloads; 64 and 128 began to delay it.
 WINDOW=32
+# The same window for the packet path — but there it is one for all its traffic together,
+# since everything goes through a single SSH channel. Psiphon's default, 16 (512 KB), held
+# a whole instance to 2.7-3.2 MB/s over a 120 ms tunnel, with one download or with four;
+# 128 (4 MB, the most Psiphon accepts) carried 16-17 through the same exit, and a small
+# request beside the four downloads waited no longer: 0.4-0.55 s against 0.6-0.65.
+PACKET_WINDOW=128
 cfg="${CONF_DIR}/psiphon.config"
 # Seeded from the image's own template when absent — after an install, a rotation or
 # `region`; everything this launcher owns is written below, on every start. The client
@@ -832,18 +969,26 @@ setline() {
   sed -i "0,/{/s/{/{\n \"$1\": $2,/" "$cfg"
 }
 if [ -f "$cfg" ]; then
-  # The ports, on every start: a reinstall that moves one applies it without clearing the
-  # server list.
-  setkey LocalSocksProxyPort "$SOCKS_PORT"
-  setkey LocalHttpProxyPort "$HTTP_PORT"
-  setline DisableLocalHTTPProxy "$([ "${PUBLISH_HTTP:-1}" = 1 ] && echo false || echo true)"
+  # The proxies, on every start: a reinstall that moves a port or changes the path applies
+  # it without clearing the server list. On the packet path the client runs neither.
+  if [ "$MODE" = packet ]; then
+    setline DisableLocalSocksProxy true
+    setline DisableLocalHTTPProxy true
+    setkey SSHPacketTunnelChannelWindowSize "$PACKET_WINDOW"
+  else
+    setkey LocalSocksProxyPort "$SOCKS_PORT"
+    setkey LocalHttpProxyPort "$HTTP_PORT"
+    setkey SSHChannelWindowSize "$WINDOW"
+    setline DisableLocalSocksProxy false
+    setline DisableLocalHTTPProxy "$([ "${PUBLISH_HTTP:-1}" = 1 ] && echo false || echo true)"
+  fi
   # Where the proxies listen. The image's template says "any", and on the host's network
   # that is an open proxy on every address the host has.
   setline ListenInterface "\"$LISTEN\""
-  setkey SSHChannelWindowSize "$WINDOW"
   # How many tunnels the client keeps at once; written every start, so a changed
-  # TUNNEL_POOL_SIZE applies from the next restart without clearing the server list.
-  setkey TunnelPoolSize "${TUNNEL_POOL_SIZE:-1}"
+  # TUNNEL_POOL_SIZE applies from the next restart without clearing the server list. The
+  # packet path runs over exactly one: with a tun device the client refuses any other.
+  if [ "$MODE" = packet ]; then setkey TunnelPoolSize 1; else setkey TunnelPoolSize "${TUNNEL_POOL_SIZE:-1}"; fi
   # The regions, from the env file on every start. The image's template carries "SG"
   # and "IN", and the image replaces them only with a value that is not empty, so an
   # empty EGRESS_REGION — auto — exited through Singapore. Psiphon reads an empty value
@@ -875,14 +1020,21 @@ if [ "$(grep -c '"ListenInterface"' "$cfg")" != 1 ] || ! grep -q "^ *\"ListenInt
 fi
 chown -R 1000:1000 "$CONF_DIR"
 
-# On the host's network, unprivileged. The health check watches the SOCKS port, the one
-# xray dials; the image's own watches the HTTP port, which may be off.
+# On the host's network, unprivileged. The health check watches the path xray uses: the
+# SOCKS port, or the tun device, whose carrier is up while the client holds it open. The
+# image's own watches the HTTP port, which may be off.
+if [ "$MODE" = packet ]; then
+  HOST=(--device /dev/net/tun --health-cmd "grep -qx 1 /sys/class/net/$TUN_DEV/carrier")
+  CLIENT=(-tunDevice "$TUN_DEV" -tunBindInterface "$WAN")
+else
+  HOST=(--health-cmd "netstat -ltn | grep -q ':${SOCKS_PORT} '")
+  CLIENT=()
+fi
 exec docker run --rm --name "$NAME" \
-  --network host --device /dev/net/tun --user 1000:1000 \
-  --health-cmd "netstat -ltn | grep -q ':${SOCKS_PORT} '" \
+  --network host --user 1000:1000 "${HOST[@]}" \
   -v "${CONF_DIR}:/config" \
   --entrypoint psiphon "$IMAGE" \
-  -config /config/psiphon.config -tunDevice "$TUN_DEV" -tunBindInterface "$WAN"
+  -config /config/psiphon.config ${CLIENT[@]+"${CLIENT[@]}"}
 RUN
 chmod 755 "/usr/local/sbin/$P-run"
 
@@ -928,10 +1080,9 @@ put "/usr/local/sbin/$P-gemini-check" <<'GEM'
 #   exit 5  ERROR         IMPERSONATE_GEMINI=1, but curl-impersonate is missing — a broken
 #                         install, not a verdict; nothing is asked
 # Logged out: the page is fetched for its session fields and cookies, then one message
-# is sent and its answer awaited (two minutes at most). Both go by the packet path: it
-# leaves from the same exit as the SOCKS5, so Gemini judges the same address, and there
-# a silent connection is not cut, while through the SOCKS5 Psiphon's servers close it
-# after 30 s without a byte, and Gemini can take a minute or more to answer.
+# is sent and its answer awaited (two minutes at most), both by the path xray uses. Gemini
+# can take a minute or more to answer: the packet path bears that silence, while through
+# the SOCKS5 the connection has to be kept busy, see below.
 #
 # With IMPERSONATE_GEMINI=1 the page and the message both go by curl-impersonate as the
 # newest Chrome it knows. Google can flag an exit for browsers alone: on one such exit, measured
@@ -944,10 +1095,12 @@ put "/usr/local/sbin/$P-gemini-check" <<'GEM'
 #             tell a burned exit apart from a refusal that follows the whole host.
 set -uo pipefail
 [ -r /etc/default/@P@ ] && . /etc/default/@P@
-# Bound to the packet path's address, which the routing rule sends into the tunnel. -4:
-# the path carries IPv4 only.
-P=(-4 --interface "${TUN_ADDR:-10.9.1.2}")
-[ "${1:-}" = --direct ] && P=(-4)
+# The path xray uses. The packet path: bound to its address, which the routing rule sends
+# into the tunnel; -4, as it carries IPv4 only.
+hold=0
+if [ "${1:-}" = --direct ]; then P=(-4)
+elif [ "$MODE" = socks ]; then P=(--socks5-hostname "$BIND:$SOCKS_PORT"); hold=1
+else P=(-4 --interface "$TUN_ADDR"); fi
 UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
 d="$(mktemp -d)" || { echo "inconclusive (no temp dir)"; exit 2; }
 trap 'rm -rf "$d"' EXIT
@@ -955,6 +1108,8 @@ C=(-s "${P[@]}" -A "$UA" -H 'Accept-Language: en-US,en;q=0.9' -b "$d/jar" -c "$d
 
 # The browser build sends its own coherent headers, so it gets no -A or -H of ours.
 G=(curl "${C[@]}"); imp=0
+# The same once more for a second request of one curl run: --next forgets every option.
+N=("${C[@]}")
 # The installer puts the build in place before it writes the flag, and stops if it
 # cannot. Without it a check would only look like one, so it is an error, not a fallback.
 if [ "${IMPERSONATE_GEMINI:-0}" = 1 ]; then
@@ -964,6 +1119,7 @@ if [ "${IMPERSONATE_GEMINI:-0}" = 1 ]; then
     echo "ERROR — impersonate-gemini is on, but no curl-impersonate build is in $ci: re-run the installer"; exit 5
   fi
   G=("$ci/curl_chrome$n" -s "${P[@]}" -b "$d/jar" -c "$d/jar"); imp=1
+  N=(--compressed --impersonate "chrome$n" -s "${P[@]}" -b "$d/jar" -c "$d/jar")
 fi
 
 code="$("${G[@]}" --max-time 30 -o "$d/app" -D "$d/head" -w '%{http_code}' https://gemini.google.com/app 2>/dev/null || true)"
@@ -1000,12 +1156,23 @@ sorry_verdict() {
   echo "inconclusive ($1; Google Search: ${sc:-no country})"; exit 2
 }
 
-# Gemini can take a minute or more to answer. Through the packet path the connection may
-# stay silent that long; before 1.4 the check went through the SOCKS5 and had to keep it
-# busy with a second request trickling a byte every 2 s.
-mcode="$("${G[@]}" "${H[@]}" --max-time 120 -o "$d/out" -D "$d/mhead" -w '%{http_code}' \
-  --data-urlencode 'f.req=[null,"[[\"hi\"],null,null]"]' \
-  "$U?bl=${bl}&f.sid=${sid}&hl=en&_reqid=$(( RANDOM * 10 + 100000 ))&rt=c" 2>/dev/null || true)"
+M=("${H[@]}" -o "$d/out" -D "$d/mhead" --data-urlencode 'f.req=[null,"[[\"hi\"],null,null]"]'
+   "$U?bl=${bl}&f.sid=${sid}&hl=en&_reqid=$(( RANDOM * 10 + 100000 ))&rt=c")
+if [ "$hold" = 0 ]; then
+  mcode="$("${G[@]}" --max-time 120 -w '%{http_code}' "${M[@]}" 2>/dev/null || true)"
+else
+  # Through the SOCKS5 Psiphon's servers close a connection on which no byte has moved for
+  # 30 s, and Gemini can take a minute or more to answer. So a second request rides the
+  # same HTTP/2 connection and keeps it busy: its body trickles one byte every 2 s until
+  # the message's transfer is over (its -w line goes to stderr, unbuffered, into $d/w).
+  # Google answers that request 400 once its body ends, and the answer is discarded.
+  i=0
+  while ! grep -q message-done "$d/w" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 2; printf x; i=$((i + 1)); done |
+    "${G[@]}" --parallel --max-time 130 -w '%{stderr}message-done %{http_code}\n' "${M[@]}" \
+      --next "${N[@]}" "${H[@]}" -X POST -T - --max-time 130 -o /dev/null "$U?rt=c" \
+      >/dev/null 2>"$d/w"
+  mcode="$(sed -n 's/.*message-done \([0-9]*\).*/\1/p' "$d/w" | head -1)"
+fi
 # A browser's message sent to the captcha does not rotate by itself; only the Search
 # country in sorry_verdict above can decide it. --impersonate-gemini exists
 # for the captcha on the page: there Gemini sends a browser to /sorry before anything
@@ -1056,7 +1223,7 @@ put "/usr/local/sbin/$P-youtube-check" <<'YTC'
 #   exit 5  ERROR         curl-impersonate is missing — a broken install, not a verdict;
 #                         nothing is asked
 # The watchdog runs it with IMPERSONATE_YOUTUBE=1 only. Both requests go by curl-impersonate
-# as the newest Chrome it knows, through the SOCKS5, like the watchdog's YouTube page.
+# as the newest Chrome it knows, by the path xray uses, like the watchdog's YouTube page.
 #
 # The video is the newest one on YouTube's own channel that is not a Short, read from the
 # channel's feed at every run (about 17 KB). On one exit, asked five times over seven
@@ -1071,7 +1238,8 @@ put "/usr/local/sbin/$P-youtube-check" <<'YTC'
 # account it showed on nearly every exit measured.
 set -uo pipefail
 [ -r /etc/default/@P@ ] && . /etc/default/@P@
-S=(--socks5-hostname "${BIND:-127.0.0.1}:${SOCKS_PORT:-1080}")
+# By the path xray uses, so the verdict is about what users get.
+if [ "$MODE" = socks ]; then S=(--socks5-hostname "$BIND:$SOCKS_PORT"); else S=(-4 --interface "$TUN_ADDR"); fi
 ci=/opt/@P@/curl-impersonate
 n="$(ls "$ci" 2>/dev/null | sed -n 's/^curl_chrome\([0-9][0-9]*\)$/\1/p' | sort -n | tail -1)"
 if [ -z "$n" ] || [ ! -x "$ci/curl-impersonate" ]; then
@@ -1110,7 +1278,8 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 #!/usr/bin/env bash
 # Rotation triggers. Each rotates at the first failure except a slow tunnel (5), which
 # waits for FAIL_THRESHOLD failures in a row — two, or one with --turbo:
-#   1. tunnel dead       — SOCKS does not answer.
+#   1. tunnel dead       — nothing answers through it: packet-dead or socks-dead, by the
+#      path the instance has.
 #   2. denied country    — Google places the exit in DENY_REGIONS. Checked first. Not
 #      asked with SEEK_GL_RU=1, nor is 3: there only trigger 10 judges the verdict.
 #   3. country mismatch  — Google's verdict ("GL":"XX" in YouTube's page source) is not
@@ -1119,8 +1288,8 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 #      night, all 12 mismatched ones broke Gemini or AI Studio, while genuine US exits,
 #      where both sides say US, all worked. The fault is the disagreement, not any
 #      country — so there is no allow-list of verdicts.
-#   4. stalled tunnel    — SOCKS answers, yet no HTTP request through the tunnel
-#      completes. Judged by the absence of a response, so a captcha is not a stall.
+#   4. stalled tunnel    — a small request is answered, yet YouTube's page does not
+#      come at all. Judged by the absence of a response, so a captcha is not a stall.
 #   5. slow tunnel       — the exit carries almost nothing. Psiphon picks its server
 #      per tunnel, so a bad pick stays until something forces a reconnect. Judged
 #      from the first check, which after a rotation comes as soon as the new tunnel
@@ -1158,7 +1327,8 @@ set -uo pipefail
 . /etc/default/@P@
 LOG=/var/log/@P@-watchdog.log
 STATE=/var/lib/@P@-watchdog.state
-S=(--socks5-hostname "${BIND:-127.0.0.1}:${SOCKS_PORT}")
+# By the path xray uses, so the verdict is about what users get.
+if [ "$MODE" = socks ]; then S=(--socks5-hostname "$BIND:$SOCKS_PORT"); else S=(-4 --interface "$TUN_ADDR"); fi
 touch "$LOG" 2>/dev/null
 log() { printf '%s %s\n' "$(date -Is)" "$*" >> "$LOG"; }
 
@@ -1228,7 +1398,7 @@ done
 
 reason=""; gl=""; sr=""; kbps=""; bulk=""; tn=""; pooltag=""
 if [ "$alive" = 0 ]; then
-  reason="socks-dead"
+  reason="$MODE-dead"
 else
   # One fetch serves the country verdict and the throughput.
   ytf="$(mktemp)"
@@ -1260,7 +1430,7 @@ else
     fi
   fi
   if [ -z "$reason" ] && [ "$ytcode" = "000" ]; then
-    reason="stalled-tunnel (no HTTP response in 25s while SOCKS answered)"
+    reason="stalled-tunnel (no HTTP response in 25s while generate_204 answered)"
   fi
   # The rate the floor judges: part of a large download, counted from its first byte.
   # A busy tunnel queues — every first byte may wait seconds — while a download already
@@ -1298,7 +1468,7 @@ fi
 # one had recovered 387 times out of 755.
 decisive=0
 case "$reason" in
-  socks-dead*|stalled-tunnel*|denied-country*|country-mismatch*|not-gl-ru*) decisive=1 ;;
+  packet-dead*|socks-dead*|stalled-tunnel*|denied-country*|country-mismatch*|not-gl-ru*) decisive=1 ;;
 esac
 
 # YouTube's captcha, with IMPERSONATE_YOUTUBE=1, is asked at every check, before Gemini.
@@ -1395,14 +1565,13 @@ set -uo pipefail
 [ -r /etc/default/@P@ ] && . /etc/default/@P@
 IMAGE="${IMAGE:-swarupsengupta2007/psiphon:latest}"
 NAME="${NAME:-@P@}"
-SOCKS_PORT="${SOCKS_PORT:-1080}"
-HTTP_PORT="${HTTP_PORT:-8080}"
-PUBLISH_HTTP="${PUBLISH_HTTP:-1}"
 CONF_DIR="${CONF_DIR:-/opt/@P@/config}"
-BIND="${BIND:-127.0.0.1}"
+MODE="${MODE:-packet}"
 TUN_DEV="${TUN_DEV:-@P@}"
+TUN_ADDR="${TUN_ADDR:-}"
 TUN_TABLE="${TUN_TABLE:-}"
-S=(--socks5-hostname "${BIND}:${SOCKS_PORT}")
+# The path xray uses.
+if [ "$MODE" = socks ]; then S=(--socks5-hostname "${BIND:-}:${SOCKS_PORT:-}"); else S=(-4 --interface "$TUN_ADDR"); fi
 
 # Starts the client on an empty config directory. The client keeps the servers it knows
 # there, and a plain restart kept bringing it back to the same server in the country;
@@ -1419,24 +1588,35 @@ status() {
   echo "service   : $(systemctl is-active @P@.service) / $(systemctl is-enabled @P@.service 2>/dev/null)"
   echo "watchdog  : $(systemctl is-active @P@-watchdog.timer) / $(systemctl is-enabled @P@-watchdog.timer 2>/dev/null)"
   [ "${FAIL_THRESHOLD:-2}" = 1 ] && echo "turbo     : on   (--turbo: a slow tunnel is rotated at its first slow check)"
-  echo "socks     : ${BIND}:${SOCKS_PORT}   (region requested: ${EGRESS_REGION:-auto})"
+  if [ "$MODE" = socks ]; then
+    echo "path      : SOCKS5, ${BIND}:${SOCKS_PORT}"
+  else
+    echo "path      : packet, ${TUN_ADDR} on ${TUN_DEV}"
+  fi
+  echo "region    : ${EGRESS_REGION:-auto}   (requested)"
   [ -n "${REGION_POOL:-}" ] && echo "pool      : ${REGION_POOL}   (each rotation advances one step)"
   if [ "${SEEK_GL_RU:-0}" = 1 ]; then
     echo "seek      : RU   (--seek-gl-ru: only an exit Google places in Russia is kept)"
   elif [ -n "${DENY_REGIONS:-}" ]; then
     echo "deny      : ${DENY_REGIONS}   (rejected in every mode but --seek-gl-ru, checked first)"
   fi
-  if [ "$PUBLISH_HTTP" = 1 ]; then
-    echo "http      : ${BIND}:${HTTP_PORT}   (unused by xray; handy for curl -x)"
-  else
-    echo "http      : off"
+  if [ "$MODE" = socks ]; then
+    if [ "${PUBLISH_HTTP:-1}" = 1 ]; then
+      echo "http      : ${BIND}:${HTTP_PORT}   (unused by xray; handy for curl -x)"
+    else
+      echo "http      : off"
+    fi
   fi
   local sr gl tn
   sr="$(docker logs "$NAME" 2>&1 | grep -oE '"serverRegion":"[A-Z]{2}"' | tail -1 | cut -d'"' -f4)"
   echo "server    : ${sr:-?}   (the country Psiphon reports for this exit)"
   tn="$(docker logs "$NAME" 2>&1 | grep -oE '"count":[0-9]+\},"noticeType":"Tunnels"' \
         | tail -1 | grep -oE '[0-9]+' | head -1)"
-  echo "tunnels   : ${tn:-0} up, pool of ${TUNNEL_POOL_SIZE:-1}   (the client's last count)"
+  if [ "$MODE" = socks ]; then
+    echo "tunnels   : ${tn:-0} up, pool of ${TUNNEL_POOL_SIZE:-1}   (the client's last count)"
+  else
+    echo "tunnels   : ${tn:-0} up   (the client's last count; the packet path runs over one)"
+  fi
   echo -n "limits    : "; docker logs "$NAME" 2>&1 | grep -o '"downstreamBytesPerSecond":[0-9]*' | tail -1 || echo 'n/a'
   echo -n "exit IP   : "; curl -s --max-time 20 "${S[@]}" https://api.ipify.org 2>/dev/null || echo 'UNREACHABLE'; echo
   gl="$(curl -s --max-time 25 "${S[@]}" -H 'Accept-Language: en-US' https://www.youtube.com/ 2>/dev/null \
@@ -1586,7 +1766,7 @@ chmod 755 "/usr/local/sbin/$P"
 # ---- units ------------------------------------------------------------------
 put "/etc/systemd/system/$P.service" <<'U1'
 [Unit]
-Description=@P@ egress tunnel (host-private SOCKS5 and packet path for xray)
+Description=@P@ egress tunnel for xray
 After=docker.service network-online.target
 Requires=docker.service
 
@@ -1631,6 +1811,15 @@ systemctl enable $P.service >/dev/null 2>&1
 # restart, not "enable --now": on a reinstall the service is already active and would
 # keep running with the previous parameters. The restart brings a fresh tunnel, and the
 # watchdog does not carry the old one's failures over to it.
+#
+# An install that had the packet path and goes to --socks leaves the device, its rule and
+# its table behind; they go once the client that holds the device is stopped.
+if [ "$MODE" = socks ] && ip link show "$TUN_DEV" >/dev/null 2>&1; then
+  systemctl stop $P.service >/dev/null 2>&1 || true
+  ip rule del pref "$TUN_TABLE" 2>/dev/null || true
+  ip route flush table "$TUN_TABLE" 2>/dev/null || true
+  ip tuntap del dev "$TUN_DEV" mode tun 2>/dev/null || true
+fi
 systemctl restart $P.service
 if [ "$WATCHDOG" = 1 ]; then
   systemctl enable --now $P-watchdog.timer
@@ -1671,34 +1860,50 @@ if [ "$TUNNEL_UP" = 0 ]; then
 fi
 sleep 3
 
-# Load-bearing: the proxies listen on BIND and nowhere else. On the host's network a
-# wildcard is an open proxy, so the service is stopped rather than left running.
-OPEN=""
+# Load-bearing: the client listens on its proxies' addresses and nowhere else — on the
+# packet path, nowhere at all. On the host's network a wildcard is an open proxy, so the
+# service is stopped rather than left running.
+OPEN=""; MAY=" "
+if [ "$MODE" = socks ]; then
+  MAY=" $BIND:$SOCKS_PORT "; [ "$PUBLISH_HTTP" = 1 ] && MAY="$MAY$BIND:$HTTP_PORT "
+fi
 OURS="$(docker top "$NAME" -eo pid 2>/dev/null | tail -n +2 | tr -d ' ' || true)"
-PORTS="$SOCKS_PORT"; [ "$PUBLISH_HTTP" = 1 ] && PORTS="$PORTS $HTTP_PORT"
-for port in $PORTS; do
-  while read -r addr pid; do
-    [ -n "$pid" ] && printf '%s\n' "$OURS" | grep -qx "$pid" || continue
-    [ "$addr" = "$BIND:$port" ] || OPEN="$OPEN $addr"
-  done < <(ss -tlnpH "sport = :$port" 2>/dev/null \
-           | awk '{p = ""; if (match($0, /pid=[0-9]+/)) p = substr($0, RSTART + 4, RLENGTH - 4); print $4, p}')
-done
+while read -r addr pid; do
+  [ -n "$pid" ] && printf '%s\n' "$OURS" | grep -qx "$pid" || continue
+  case "$MAY" in *" $addr "*) ;; *) OPEN="$OPEN $addr" ;; esac
+done < <(ss -tlnpH 2>/dev/null \
+         | awk '{p = ""; if (match($0, /pid=[0-9]+/)) p = substr($0, RSTART + 4, RLENGTH - 4); print $4, p}')
 if [ -n "$OPEN" ]; then
   systemctl stop $P.service >/dev/null 2>&1 || true
-  die "the client listens on$OPEN — not only on $BIND. That is an open proxy, so the service
-       is stopped. Check ListenInterface in $CONF_DIR/psiphon.config."
+  if [ "$MODE" = socks ]; then WHERE="not only on $BIND"; else WHERE="where the packet path needs no listener at all"; fi
+  die "the client listens on$OPEN — $WHERE. That may be an open proxy, so the service
+       is stopped. Check ListenInterface and DisableLocalSocksProxy in $CONF_DIR/psiphon.config."
 fi
 
 echo
 /usr/local/sbin/$P status
 echo
-say "xray outbounds — the SOCKS5 and the packet path, both through this tunnel:"
-cat <<OUT
-    { "tag": "$OUT_TAG", "protocol": "socks",
-      "settings": { "address": "$BIND", "port": $SOCKS_PORT } }
+if [ "$MODE" = packet ]; then
+  say "xray outbound — the packet path:"
+  cat <<OUT
     { "tag": "$TUN_TAG", "protocol": "freedom", "sendThrough": "$TUN_ADDR",
       "streamSettings": { "sockopt": { "domainStrategy": "ForceIPv4" } } }
 OUT
+else
+  say "xray outbound — the SOCKS5:"
+  cat <<OUT
+    { "tag": "$OUT_TAG", "protocol": "socks",
+      "settings": { "address": "$BIND", "port": $SOCKS_PORT } }
+OUT
+fi
+if [ -n "$PATH_GONE" ]; then
+  printf '\033[1;33m    !! %s (%s) is gone. Replace an outbound that uses it with the one\n' "$PATH_GONE" "$PATH_OLD"
+  printf '       above, or it carries nothing.\033[0m\n'
+fi
+if [ "$XRAY_UNREACHED" = 1 ]; then
+  printf '\033[1;33m    !! container %s is not on the host network, so this outbound will not work\n' "'$XRAY_CT'"
+  printf '       from it. Put it on the host network, or install with --socks.\033[0m\n'
+fi
 if [ "${BIND_CHANGED:-0}" = 1 ]; then
   printf '\033[1;33m    !! this run MOVED the address (%s -> %s), so the outbound above is\n' "$OLD_BIND" "$BIND"
   printf '       NOT what your panel has. Update it now, or the tunnel carries nothing.\033[0m\n'
@@ -1708,7 +1913,7 @@ if [ "${SOCKS_CHANGED:-0}" = 1 ]; then
   printf '       NOT what your panel has. Update it now, or the tunnel carries nothing.\033[0m\n'
 fi
 if [ "$SEEK_GL_RU" = 1 ]; then
-  printf '\033[1;33m    !! --seek-gl-ru: route nothing but YouTube to these outbounds. Google places\n'
+  printf '\033[1;33m    !! --seek-gl-ru: route nothing but YouTube to this outbound. Google places\n'
   printf '       the exit in Russia: Gemini and AI Studio refuse it.\033[0m\n'
 fi
 say "manage with:  $P {status|rotate|region <CC>|pool '<CC CC …>'|speed|logs|update|uninstall}"

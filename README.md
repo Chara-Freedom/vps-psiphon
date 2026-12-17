@@ -5,19 +5,24 @@
 Psiphon as an egress point for an xray/remnawave node.
 
 The script runs the Psiphon client in a container on the host's network, under systemd
-supervision, and gives xray two ways into one tunnel: a SOCKS5 on a host-private address,
-and a packet path — a tun device xray sends into by binding a connection to the device's
-address. Both leave from the same exit. They differ in what survives silence, in speed and
-in what they need: see [SOCKS and the packet path](#socks-and-the-packet-path). A separate
+supervision, and gives xray a way into the tunnel: the packet path, a tun device xray sends
+into by binding a connection to the device's address. With `--socks` it is a SOCKS5 on a
+host-private address instead. An instance has one of the two; how they differ, and why the
+packet path is the default, is under
+[SOCKS and the packet path](#socks-and-the-packet-path). A separate
 watchdog tracks not just whether the tunnel is alive, but whether the exit address is
 still usable — and reconnects to a different one when it stops being usable.
 
-The xray outbounds are a few lines each. The node does everything else.
+The xray outbound is a few lines. The node does everything else.
+
+**What it is for.** First of all, steady access to Google's AI from a node whose own address
+Google refuses: Gemini, AI Studio, Antigravity. Then YouTube: exits where music videos are
+not blocked by country, or, the other way round, [exits without ads](#looking-for-a-russian-verdict).
 
 Companion project: **[vps-warp](https://github.com/Chara-Freedom/vps-warp)** — the
 same idea over Cloudflare WARP. The two coexist without conflict: WARP works at
-kernel level through `fwmark`, vps-psiphon through a local SOCKS and the address of its
-own tun device, so xray can hold all their outbounds at once and split traffic by rules.
+kernel level through `fwmark`, vps-psiphon through the address of its own tun device or a
+local SOCKS, so xray can hold all their outbounds at once and split traffic by rules.
 
 > ⚠️ **Do not install this on a server inside the country you are circumventing.**
 > The Psiphon client generates recognisable outbound circumvention traffic: under
@@ -38,8 +43,8 @@ own tun device, so xray can hold all their outbounds at once and split traffic b
 > (2026-10-31) both its compose snippet and its `docker run` line publish on
 > `127.0.0.1`. The danger is a port line without that prefix — typed from memory or
 > copied from an older guide. This script never listens on a wildcard of its own
-> accord: the client runs on the host's network and listens on the docker0 gateway (the
-> default) or on `127.0.0.1` — both host-private, and neither routable from outside.
+> accord: on the packet path the client listens on nothing at all, and with `--socks` on
+> the docker0 gateway or on `127.0.0.1` — both host-private, and neither routable from outside.
 > Which of the two, and why it matters, is under
 > [Where the proxies listen](#where-the-proxies-listen).
 > `--bind` takes any other address you hand it, a public one included — that is your
@@ -72,40 +77,48 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/ma
 
 Requires root, docker, curl, iproute2 (`ip`), a tun device (`/dev/net/tun`) and Linux
 5.7 or newer: the client runs unprivileged and binds its own dials to the public
-interface.
+interface. xray has to run on the host's network, as a remnawave node does. Where one of the
+last three is missing, `--socks` does without them.
+
+**Updating from a version older than 2.0?** The installer will stop and ask which path to
+keep — see [Updating to 2.0](#updating-to-20).
 
 ### Flags
 
 | Flag | Default | Purpose |
 |---|---|---|
+| `--packet` | the default | xray reaches the tunnel by the packet path — see SOCKS and the packet path |
+| `--socks` | off | xray reaches the tunnel through a SOCKS5 instead |
 | `--region CC[,CC…]` | auto | exit country, ISO 3166-1 alpha-2. Several form a rotation pool |
 | `--device-region CC` | autodetected | region the client reports (cosmetic — the server decides by GeoIP) |
 | `--instance N` | 1 | which tunnel on this host, 1-99; N > 1 adds `-N` to every name — see Several tunnels on one host |
-| `--socks-port N` | 1080+N-1 | SOCKS5 port for xray |
-| `--http-port N` | 8080+N-1 | HTTP proxy port |
-| `--no-http` | — | do not run the HTTP proxy at all |
+| `--socks-port N` | 1080+N-1 | with `--socks`: SOCKS5 port for xray |
+| `--http-port N` | 8080+N-1 | with `--socks`: HTTP proxy port |
+| `--no-http` | — | with `--socks`: do not run the HTTP proxy at all |
 | `--deny-regions 'CC…'` | `RU BY IR SY CU KP CN VE` | countries the exit must never be in; checked first, in every mode. Empty disables it |
 | `--bulk-test-mb N` | 4 | size of the watchdog's throughput download, MB — about 35 GB a month at 4. `0` judges the YouTube page instead, at no extra traffic, for a host whose traffic is metered or scarce |
-| `--tunnel-pool N` | 1 | legacy: tunnels this instance keeps at once, 1-32 (Psiphon's `TunnelPoolSize`) — see A pool of tunnels in one instance |
+| `--tunnel-pool N` | 1 | legacy, with `--socks`: tunnels this instance keeps at once, 1-32 (Psiphon's `TunnelPoolSize`) — see A pool of tunnels in one instance |
 | `--impersonate-youtube` | off | install curl-impersonate and let the watchdog open the page of a current YouTube video with a browser's TLS handshake, so that Google's captcha on YouTube is seen and rotates at once; see The captcha on YouTube |
 | `--impersonate-gemini` | off | install curl-impersonate and send the Gemini check's page request and message with a browser's TLS handshake, so that a captcha Google shows browsers opening Gemini's page on the exit is seen and rotates at once — for a node whose Gemini leaves through the tunnel while `www.google.com` does not; see A captcha that cannot be solved. Until 1.5 this was `--impersonate`, and `--update` keeps a stored one as this |
 | `--seek-gl-ru` | off | keep only an exit Google places in Russia (`"GL":"RU"`) and rotate every other one at once — for a tunnel that carries YouTube alone; see Looking for a Russian verdict |
 | `--turbo` | off | rotate a slow tunnel at its first slow check instead of the second in a row; see Turbo mode |
-| `--bind ADDR` | docker0 gateway | host address the proxies listen on; the first IPv4 address of its interface |
-| `--bind-loopback` | — | listen on `127.0.0.1` instead of the gateway |
+| `--bind ADDR` | docker0 gateway | with `--socks`: host address the proxies listen on; the first IPv4 address of its interface |
+| `--bind-loopback` | — | with `--socks`: listen on `127.0.0.1` instead of the gateway |
 | `--image REF` | `swarupsengupta2007/psiphon:latest` | container image |
 | `--no-watchdog` | — | run without the watchdog: its timer is stopped and disabled, on a reinstall too. The settings only the watchdog acts on are refused with it |
-| `--update` | — | reinstall this instance with every setting its last install stored — what `vps-psiphon update` runs, see Updating. Takes no other flag but `--instance` |
+| `--update` | — | reinstall this instance with every setting its last install stored — what `vps-psiphon update` runs, see Updating. Takes no other flag but `--instance`, and over an install older than 2.0 `--packet` or `--socks` |
 
 A run installs afresh: the flags it is given and the defaults, nothing from an earlier
 install — to turn something off, leave its flag out. The one thing that keeps settings is
 `vps-psiphon update`, see [Updating](#updating). A fresh install that moves the SOCKS port
-or the listening address says so twice, at the start and beside the outbound: the panel
-still dials the old ones.
+or the listening address, or changes the path, says so twice, at the start and beside the
+outbound: the panel still uses the old ones.
 
 Settings that contradict each other are refused before anything is written — all of them
 at once, each with where its value came from: this run's flags, the default, or with
-`--update` the stored settings. They are `--bind` together with `--bind-loopback`,
+`--update` the stored settings. They are `--packet` together with `--socks`; on the packet
+path, any setting of the SOCKS5 — `--socks-port`, `--http-port`, `--no-http`, `--bind`,
+`--bind-loopback`, `--tunnel-pool`; `--bind` together with `--bind-loopback`,
 `--http-port` with `--no-http`, the SOCKS5 and the HTTP proxy on one port,
 `--no-watchdog` together with any setting only the watchdog acts on —
 `--impersonate-youtube`, `--impersonate-gemini`, `--deny-regions`, `--bulk-test-mb`,
@@ -121,8 +134,8 @@ vps-psiphon update --force
 
 `update` downloads the installer from `main`, prints its version and md5, and runs it with
 `--update`, which keeps every setting of this instance's last install: the flags given
-then, the pool's current country, the device region, the listening address and ports, and
-the values edited by hand in `/etc/default/vps-psiphon`, such as `MIN_THROUGHPUT_KBPS`. If
+then, the path, the pool's current country, the device region, the listening address and
+ports, and the values edited by hand in `/etc/default/vps-psiphon`, such as `MIN_THROUGHPUT_KBPS`. If
 `main` holds the version already installed, nothing happens — `already up to date`.
 `--force` installs it all the same: to repair an install, or to pull a fresh image, with
 the settings kept. Any other version in `main` is installed: `main` is the source of truth,
@@ -137,6 +150,33 @@ settings all the same:
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh) --update --instance N
 ```
+
+### Updating to 2.0
+
+From 1.4 to 1.9 an instance ran both paths at once; before that it had the SOCKS5 alone. From
+2.0 on it has one. Which of the two your xray uses is written nowhere the installer can read,
+and taking that one away would cut xray off without a word. So over such an install both
+`update` and the installer stop, change nothing, and print two commands to choose from:
+
+```bash
+# keep the SOCKS5: nothing to change in xray
+bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh) --update --instance N --socks
+# move to the packet path, then put the outbound it prints in place of the old one
+bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh) --update --instance N --packet
+```
+
+Every other setting is kept. **If this tunnel carries Gemini, AI Studio or Antigravity, move
+to the packet path.** Psiphon's servers close a SOCKS5 connection on which nothing has moved
+for 30 seconds, and no setting on this side changes that. A model can stay silent longer
+while it works on a hard task; the connection is then cut, and the answer with it. The packet
+path has no such cut — measured under [SOCKS and the packet path](#socks-and-the-packet-path).
+
+Why one path and not both: side by side in one tunnel, a busy SOCKS5 starved the packet path
+until Gemini stopped loading; the watchdog judged one path while users were on the other; and
+a tun device rules out a pool of tunnels — from 1.4 to 1.9 an instance with `--tunnel-pool`
+above 1 did not start at all.
+
+### Regions
 
 An empty region means auto — the fastest server in any country.
 
@@ -159,6 +199,8 @@ A region outside that list brings no tunnel up: Psiphon keeps waiting and fetchi
 server lists, and connects only once a fetch brings in a server there.
 
 ### Ports already in use
+
+With `--socks` only: on the packet path the client binds no port.
 
 The client binds its ports when the container starts, which is after the
 installer has written its files and enabled its units. An unchecked collision
@@ -190,17 +232,6 @@ about three seconds from launch, rather than two minutes of nothing.
 
 ```json
 {
-  "tag": "psiphon-out",
-  "protocol": "socks",
-  "settings": {
-    "address": "172.17.0.1",
-    "port": 1080
-  }
-}
-```
-
-```json
-{
   "tag": "psiphon-tun",
   "protocol": "freedom",
   "sendThrough": "10.9.1.2",
@@ -210,23 +241,36 @@ about three seconds from launch, rather than two minutes of nothing.
 }
 ```
 
-The first is the SOCKS5, the second the packet path: xray binds the connection to the tun
-device's address, and a routing rule on the host sends whatever leaves from that address
-into the tunnel. `ForceIPv4`, because the packet path carries IPv4 only. The installer
-prints both with the addresses it actually set — copy those, not the sample: the SOCKS
-address is read from the host, and the tun address follows the instance number.
+xray binds the connection to the tun device's address, and a routing rule on the host sends
+whatever leaves from that address into the tunnel. `ForceIPv4`, because the packet path
+carries IPv4 only. It needs xray on the host's network, since the tun address exists only
+there. A remnawave node runs that way; the installer warns if the xray container does not.
 
-The packet path needs xray on the host's network, since the tun address exists only there.
-A remnawave node runs that way; the installer warns if the xray container does not.
+With `--socks`:
+
+```json
+{
+  "tag": "psiphon-out",
+  "protocol": "socks",
+  "settings": {
+    "address": "172.17.0.1",
+    "port": 1080
+  }
+}
+```
+
+The installer prints the one you have with the addresses it actually set — copy that, not the
+sample: the tun address follows the instance number, and the SOCKS address is read from the
+host.
 
 Routing rules are yours to decide. Through the SOCKS5 **do not send UDP** — the Psiphon
 local proxy does not support it (see Measurements).
 
 ### SOCKS and the packet path
 
-Both go through the same tunnel and leave from the same exit address: measured, YouTube
-reported the same `GL` and the same `remoteHost` through either. What differs is who holds
-the connection to the destination.
+An instance has one of the two, and the packet path is the default. Both lead into the same
+kind of tunnel, and Google judges the exit alike through either. What differs is who holds the
+connection to the destination.
 
 - **SOCKS5.** Psiphon's server opens the connection to the destination itself, one per
   request, and carries each over the tunnel in an SSH channel of its own (port
@@ -235,7 +279,7 @@ the connection to the destination.
   one SSH channel, and the server passes them on to the internet. The TCP connection runs
   from the host to the destination.
 
-Measured on 2026-12-01, both paths through the same tunnels:
+Measured on 2026-12-01 through the same tunnels, when an instance still ran both:
 
 | | SOCKS5 | Packet path |
 |---|---|---|
@@ -259,10 +303,42 @@ A client that sends nothing while it waits for a slow answer loses the connectio
 dropped from its tracking and taken up again by the next packet — and the same idle
 connection was alive at the end of every test.
 
-**The speed.** On the packet path one tunnel carried about 30 MB/s whatever the number of
-connections, against 66–80 MB/s through the SOCKS5 of the same tunnel. The packet channel's
-window (`SSHPacketTunnelChannelWindowSize`, 16 × 32 KB by default) is not what caps it:
-raised to its maximum, 128, the packet path carried 30–34 MB/s.
+**Hundreds of connections.** Measured on 2026-12-17 on an idle host: 300 downloads at
+50 KB/s each, 123 Mbit/s together, through one tunnel; 21 runs per path, over seven countries
+and a fresh server for each run. Beside the downloads, new requests went through the same
+tunnel; then the downloads were cut off.
+
+| | SOCKS5, 1 MB window | Packet path |
+|---|---|---|
+| Runs that carried the load (110 Mbit/s or more) | 9 of 21 | 15 of 21 |
+| Gemini's page beside the load, median | not loaded within 25 s | 1.8 s |
+| Still no answer 24 s after the downloads were cut | 12 of 21 | none: 0–2 s |
+
+Some servers could not carry the load by either path. On four exits drawn for both, the packet
+path carried 114–123 Mbit/s and the SOCKS5 2–68. With the load doubled to 246 Mbit/s, the
+packet path still carried 222–246 through 8 of 14 exits near the host.
+
+The difference is the queue. The window is how much Psiphon's server may send ahead, and every
+SOCKS5 connection has one of its own, so hundreds of connections add up to hundreds of
+megabytes: see [The window per connection](#the-window-per-connection). The packet path has one
+window for all its traffic.
+
+**The speed.** That one window also sets the packet path's ceiling: the whole instance moves at
+most a window per round trip. Psiphon's default is 512 KB; the launcher sets the largest value
+Psiphon accepts, 4 MB (`SSHPacketTunnelChannelWindowSize` 128). Through one US exit at a round
+trip of 115–127 ms, four downloads at once:
+
+| Window | In total | Small request beside them |
+|---|---|---|
+| 512 KB (Psiphon's default) | 2.8–3.2 MB/s | 0.59–0.65 s |
+| 1 MB | 2.5–6.7 MB/s | 0.47–1.17 s |
+| 2 MB | 4.6–6.0 MB/s | 0.45–0.90 s |
+| 4 MB | 16.1–16.8 MB/s | 0.38–0.55 s |
+
+Until 2.0 the launcher left the default, so a US exit gave a whole instance about 23 Mbit/s.
+Near the host the round trip is short and the window does not matter: there the packet path
+carried about 30 MB/s whatever the number of connections, at 512 KB and at 4 MB alike, against
+66–80 MB/s through the SOCKS5. **For YouTube in volume choose near countries, not the US.**
 
 **The first packet.** The server takes the client's address from the first packet of a
 session and sends every reply there. So nothing but traffic from the tun address is routed
@@ -271,34 +347,20 @@ device from the start, the client's own dials to other Psiphon servers leaked in
 another source address, and 7 of 8 new tunnels carried nothing back; with only traffic from
 the tun address routed in, 8 of 8 worked.
 
-**Sharing the tunnel.** All SSH channels of a tunnel write to its one connection under a
+**Why not both at once.** All SSH channels of a tunnel write to its one connection under a
 single lock, packet by packet, with no queue and no fairness between them
 (`handshakeTransport.writePacket` in Psiphon's SSH fork). Every SOCKS5 connection is a
 channel of its own; the packet path is one channel for everything sent into the tun device.
-So while many SOCKS5 connections are busy in the same tunnel, the whole packet path gets
-about the share of one of them. Measured on 2026-12-01 on one tunnel, 40 s per step:
-parallel downloads through its SOCKS5, `generate_204` through the packet path every second,
-and 4 MB through the packet path once a step.
-
-| Through the SOCKS5 | Tunnel in total | Packet path, 4 MB | Packet path, `generate_204` |
-|---|---|---|---|
-| nothing | — | 21.5 MB/s | 0.04 s |
-| 4 downloads | 10.5 MB/s | 25.6 MB/s | 0.04 s, at most 0.13 s |
-| 300 downloads | 22.4 MB/s | 158 KB/s | 0.59 s, at most 1.11 s |
-| 300 downloads, each read at 20 KB/s | 2.3 MB/s | failed | no answer within 5 s, every probe; the SOCKS5 likewise — cause not established |
-
-Under real traffic it went further. On tunnels carrying 150–370 SOCKS5 connections, mostly
-video, the packet path of the same tunnel moved 16–21 KB/s while the tunnel moved
-5.6–6.4 MB/s, and new connections through it stopped completing. The server holds packets
-for the packet path in a 512 KB queue and drops what does not fit, without a counter; at
-that rate a packet waits about 30 s, so replies to new connections (SYN-ACKs) arrived more
-than 30 s late, after the host had given up on them, and the repeated attempts kept the
-queue full. On one tunnel this set in within 8 minutes of normal work, with no change of
-server. With 0–72 SOCKS5 connections in the tunnel the packet path worked in every probe;
-with 145–373 it failed on some tunnels and not on others. In an instance whose SOCKS5
-carries only the watchdog's probes, the packet path has the tunnel to itself.
+So while many SOCKS5 connections were busy in the same tunnel, the whole packet path got
+about the share of one of them: beside 300 downloads through the SOCKS5 it moved 158 KB/s of
+the tunnel's 22.4 MB/s, and on tunnels carrying 150–370 connections of real users, mostly
+video, 16–21 KB/s, where new connections through it stopped completing. From 1.4 to 1.9 an
+instance ran both, and that is how Gemini stopped loading beside YouTube. To carry both kinds
+of traffic, run two instances.
 
 ### Where the proxies listen
+
+With `--socks` only: on the packet path neither proxy runs, and the client listens on nothing.
 
 The container runs on the host's network, so the client listens on the host itself — on
 the interface Psiphon is given (`ListenInterface`), at its first IPv4 address. Two addresses
@@ -356,14 +418,22 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/ma
 
 Every name gets `-2`: the CLI is `vps-psiphon-2`, the units `vps-psiphon-2.service`
 and `vps-psiphon-2-watchdog.timer`, the parameters `/etc/default/vps-psiphon-2`. Its
-ports default to `1080+N-1` and `8080+N-1` — 1081 and 8081 for the second — and a
-taken HTTP port moves as usual. Its packet path is its own as well: the device
-`vps-psiphon-2`, the address `10.9.2.2`, routing table 5102, outbound tag
-`psiphon-tun-2`. The first instance keeps its plain names, so an
+packet path is its own: the device `vps-psiphon-2`, the address `10.9.2.2`, routing table
+5102, outbound tag `psiphon-tun-2`. With `--socks` its ports default to `1080+N-1` and
+`8080+N-1` — 1081 and 8081 for the second — and a taken HTTP port moves as usual. The first instance keeps its plain names, so an
 existing install is not touched. Two instances share nothing but the image: each has
 its own exit, pool, watchdog and journal, and `vps-psiphon-2 uninstall` removes only
 its own files. Numbers only, 1 to 99 — a word could collide with the first instance's
 own file names.
+
+**Gemini and YouTube on a busy node** are the usual reason for two. AI Studio refused 4 of 7
+European exits in one check, with Google naming the right country, and none of the US ones; a
+US exit is too far for a lot of video. So: one instance with `--region US` for Gemini,
+`google.com` and AI Studio, another with near countries for YouTube. Then YouTube leaves from
+an address `www.google.com` does not, and its captcha cannot be solved, so give that one
+`--impersonate-youtube` — see [The captcha on YouTube](#the-captcha-on-youtube). A small node
+can send everything through one instance: there the captcha can be solved, and one tunnel is
+enough.
 
 Which traffic goes to which instance is your routing. Split it by where the traffic
 comes from, not per connection: then each user stays on one exit address, and each
@@ -381,8 +451,8 @@ hands those two bytes to routing as a number. An upstream node whose outbound ca
 ```json
 {
   "vlessRoute": "2",
-  "domain": ["domain:google.com", "geosite:youtube"],
-  "outboundTag": "psiphon-out-2"
+  "domain": ["domain:google.com", "geosite:google-gemini"],
+  "outboundTag": "psiphon-tun-2"
 }
 ```
 
@@ -392,25 +462,19 @@ falls through to the general rule.
 
 ### A pool of tunnels in one instance
 
-**Legacy.** The pool was built against bad tunnels, and the bad tunnels turned out to be
-Psiphon's in-proxy ones, which a pool does not avoid — see
-[Bad tunnels: what they turned out to be](#bad-tunnels-what-they-turned-out-to-be). To
-split a heavy load, separate instances (previous section) are the better tool and the
-one this project runs on its own exits: each user keeps one exit address, and each
-watchdog judges the one tunnel its traffic uses. The pool stays because it is an option
-of Psiphon's own core, and a single instance under a very large load is a case it may
-still serve.
+**Legacy, and only with `--socks`:** with a tun device Psiphon's client refuses to run more than
+one tunnel. The pool was built against bad tunnels, which turned out to be Psiphon's in-proxy
+ones, and a pool does not avoid those — see
+[Bad tunnels: what they turned out to be](#bad-tunnels-what-they-turned-out-to-be). What is
+left for it is a heavy load, and there the packet path does better through a single tunnel. To
+divide a load further, separate instances (previous section) are the better tool: each user
+keeps one exit address, and each watchdog judges the one tunnel its traffic uses. The pool
+stays because it is an option of Psiphon's own core.
 
 `--tunnel-pool N` (1-32, default 1) sets Psiphon's own `TunnelPoolSize`: the instance
-keeps up to N tunnels open at once, each to a server of its own, and spreads new
-connections over them. A single connection is no faster — each one runs inside one
-tunnel — but a busy node gains twice:
-
-- the load no longer queues behind one server: on one busy node, eight parallel
-  downloads carried 167 Mbit/s over a pool of 4 (three tunnels up) against 92 over a
-  single tunnel;
-- a tunnel that dies takes only its share of the connections with it; the rest carry
-  on, and SOCKS reads dead only when every tunnel is.
+keeps up to N tunnels open at once, each to a server of its own, all in one country, and
+spreads new connections over them. From 1.4 to 1.9 an instance with more than one did not
+start; 2.0 fixed that.
 
 The price:
 
@@ -422,9 +486,7 @@ The price:
   A bad tunnel (a denied country, a mismatch) is caught when a probe lands on it, and a
   rotation restarts the whole pool, good tunnels included.
 
-For Gemini alone a pool buys nothing: leave it at 1. Every tunnel is picked in the
-requested country, so the server's country stays one value for the whole pool. With a
-pool, the watchdog adds the count to each reading — `tunnels 3/4` — and `status` shows
+With a pool, the watchdog adds the count to each reading — `tunnels 3/4` — and `status` shows
 it. `vps-psiphon update` keeps the setting; a fresh install without `--tunnel-pool`
 returns to one tunnel.
 
@@ -449,13 +511,13 @@ A second instance answers to `vps-psiphon-2`, with the same commands.
 | File | Role |
 |---|---|
 | `/etc/default/vps-psiphon` | parameters |
-| `/usr/local/sbin/vps-psiphon-run` | container launcher (`ExecStart`); at every start brings up the packet path and writes the ports, the listen interface, the window, the pool size, tactics off and the protocol list into Psiphon's config |
+| `/usr/local/sbin/vps-psiphon-run` | container launcher (`ExecStart`); at every start brings up the packet path, or with `--socks` writes the ports, the listen interface and the pool size, and writes the window, tactics off and the protocol list into Psiphon's config |
 | `/usr/local/sbin/vps-psiphon-watchdog` | liveness + unusable-exit detector |
 | `/usr/local/sbin/vps-psiphon-gemini-check` | asks Gemini itself whether it serves the exit |
 | `/usr/local/sbin/vps-psiphon-youtube-check` | asks YouTube whether a browser on the exit is sent to its captcha; the watchdog runs it with `--impersonate-youtube` only |
 | `/usr/local/sbin/vps-psiphon` | CLI |
 | `vps-psiphon.service` | container under systemd, `Restart=always` |
-| `vps-psiphon` device, `10.9.1.2/30` | the packet path: a tun device owned by the client's user, and a rule `from 10.9.1.2 lookup 5101` that routes into it |
+| `vps-psiphon` device, `10.9.1.2/30` | without `--socks`, the packet path: a tun device owned by the client's user, and a rule `from 10.9.1.2 lookup 5101` that routes into it |
 | `vps-psiphon-watchdog.timer` | a check 5 minutes after the previous one ended |
 | `/opt/vps-psiphon/config` | Psiphon config (container volume) |
 | `/opt/vps-psiphon/curl-impersonate` | with `--impersonate-youtube` or `--impersonate-gemini` only: the latest curl-impersonate release, checked against its sha256 |
@@ -473,7 +535,8 @@ a second failure in a row unless `--turbo` is on; the seventh applies only with
 `--impersonate-gemini`, the ninth only with `--impersonate-youtube`, the tenth only with
 `--seek-gl-ru`:
 
-1. **tunnel dead** — SOCKS does not answer.
+1. **tunnel dead** — nothing answers through it: `packet-dead` or `socks-dead` in the
+   journal. Every check goes by the path the instance has, the one its users are on.
 2. **denied country** — Google places the exit in a sanctioned or Google-blocked
    region (`DENY_REGIONS`, default `RU BY IR SY CU KP CN VE`). Checked first, in
    every mode but `--seek-gl-ru`, where only the tenth judges Google's verdict.
@@ -484,8 +547,8 @@ a second failure in a row unless `--turbo` is on; the seventh applies only with
    acceptable verdicts: the fault is the disagreement itself, and an exit where both
    sides say the same country works, whichever country it is. If either side cannot
    be read, nothing is judged.
-4. **stalled tunnel** — SOCKS answers the liveness probe, but no HTTP request through
-   the tunnel completes at all. Judged by the absence of a response rather than its
+4. **stalled tunnel** — the small liveness request is answered, but YouTube's page does not
+   come at all. Judged by the absence of a response rather than its
    size, so Google's captcha — small, but a response — is never read as a stall.
 5. **slow tunnel** — the exit answers, from the right country, and carries almost
    nothing. Psiphon picks its server once per tunnel, so a bad pick persists until
@@ -839,12 +902,12 @@ ranges, once enough traffic through it looks like it belongs somewhere else.
 # the host itself
 curl -4 -s https://www.youtube.com/ | grep -o '"GL":"[A-Z]\{2\}"'
 
-# through the tunnel
-curl -4 -s --socks5-hostname 127.0.0.1:1080 https://www.youtube.com/ | grep -o '"GL":"[A-Z]\{2\}"'
+# through the tunnel; with --socks: --socks5-hostname 172.17.0.1:1080
+curl -4 -s --interface 10.9.1.2 https://www.youtube.com/ | grep -o '"GL":"[A-Z]\{2\}"'
 ```
 
 `vps-psiphon status` and the watchdog are unaffected by this: both read `GL` through the
-SOCKS tunnel, so they see the exit's own address and nothing else.
+tunnel, so they see the exit's own address and nothing else.
 
 The consequence is therefore narrow and specific: **services gated on Google's view
 refuse a WARP exit, while services with honest IP geolocation are unaffected.**
@@ -881,12 +944,12 @@ cookies, send one message. A serving address replies and states the country Gemi
 places it in; a refused one returns error 1060 and no reply. Every refused address
 above gave 1060 and every serving one replied, which is why one refusal is enough.
 
-The answer can take a minute or more, and through the SOCKS5 Psiphon's servers close a
-connection after 30 seconds without a byte. So the check goes by the packet path, where a
-silent connection is not cut, and waits two minutes at most; the exit is the same. Until
-1.4 it went through the SOCKS5 and held the message open with a second request on the same
-HTTP/2 connection, its body trickling one byte every two seconds; before that, every answer
-slower than 30 seconds, a reply or a refusal alike, reached the check as nothing at all. A
+The answer can take a minute or more, and the check waits two minutes at most. On the packet
+path a silent connection is not cut. Through the SOCKS5 Psiphon's servers close one after 30
+seconds without a byte, so with `--socks` the check holds the message open with a second
+request on the same HTTP/2 connection, its body trickling one byte every two seconds; without
+it, every answer slower than 30 seconds, a reply or a refusal alike, reached the check as
+nothing at all. A
 long answer can open with a frame that is not a reply, so 1060 is read first, and only a
 reply that names a place counts as served.
 
@@ -1021,7 +1084,7 @@ minutes, and on 2 of 6 other exits.
 
 `--impersonate-youtube` makes the watchdog look for it. At every check it reads the feed
 of YouTube's own channel (about 17 KB) for the newest video that is not a Short, opens
-that video's page with the newest Chrome curl-impersonate knows, through the SOCKS5, and
+that video's page with the newest Chrome curl-impersonate knows, through the tunnel, and
 reads only the response head. A redirect to `/sorry` — of the feed or of the video — is
 exit status 3, and the watchdog rotates at once; 0 is a page served, 2 anything else,
 which never rotates, and 5 a missing curl-impersonate. A page saying "Sign in to confirm
@@ -1208,7 +1271,10 @@ matters too — aggregate differed fourfold between two German exits.
 
 ### The window per connection
 
-Every connection through the tunnel is one SSH channel, and Psiphon gives each channel
+This is about the SOCKS5. The packet path has one window for everything, see
+[SOCKS and the packet path](#socks-and-the-packet-path).
+
+Every connection through the SOCKS5 is one SSH channel, and Psiphon gives each channel
 a window of 4 × 32 KB = 128 KB by default. The window is how much the Psiphon server may
 send down the channel before the client on the VPS allows it to send more. Once the
 server has sent a full window it waits: the data has to reach the VPS and the grant has
@@ -1250,6 +1316,22 @@ picks, so it lands right at the default window's ceiling — ~20 Mbit/s at 30 ms
 outright. It changes nothing for Gemini, whose answers are small. The YouTube page the watchdog fetches rose only
 1.3–1.7x: it is smaller than the window, which is also why the watchdog now judges a
 larger download instead — see the slow-tunnel check.
+
+**With hundreds of connections 1 MB has a price**, found on 2026-12-17. What the server has
+already sent has to be delivered even if nobody reads it any more: a viewer closes a video, and
+up to a window of it still comes, ahead of every new request. 300 downloads at 50 KB/s, cut
+after 25 s, through one and the same exit:
+
+| Window | Went on arriving | First new request answered after |
+|---|---|---|
+| 128 KB | 24–28 MB | 2.6–2.7 s |
+| 256 KB | 61 MB | 7.6 s |
+| 512 KB | ~135 MB | 15.9 s |
+| 1 MB | over 157 MB in 20 s, and not over | no answer within 22 s |
+
+That is one more reason why the packet path is the default. With `--socks` on a busy node the
+window is `WINDOW` in `/usr/local/sbin/vps-psiphon-run`, read at every start; an update writes
+it anew.
 
 ### Bad tunnels: what they turned out to be
 
@@ -1353,7 +1435,7 @@ serve them well. An exit server carrying a host's traffic is simply not that cas
   start the client unless the file carries exactly that one value; the installer then
   checks that nothing of the client's listens anywhere else, and stops the service if
   it does. Keep it in mind if you edit by hand.
-- **Since 1.4 nothing is published through docker.** The client listens on the host
+- **Since 1.4 nothing is published through docker.** With `--socks` the client listens on the host
   itself, so a host firewall applies to its ports like to any other, and a
   `DOCKER-USER` rule written for an older install has nothing left to filter.
   `ss -tlnp | grep 1080` should show your `BIND` address, never `0.0.0.0` or `[::]`.
@@ -1362,8 +1444,9 @@ serve them well. An exit server carrying a host's traffic is simply not that cas
   there; a packet with another source address arriving first leaves the packet path
   dead for that session — see [SOCKS and the packet path](#socks-and-the-packet-path).
   A default route into the device does exactly that.
-- **The SOCKS5's traffic is not counted apart.** On the host's network the container has
-  no interface of its own, so `status` no longer shows the tunnel's traffic.
+- **`status` does not show the tunnel's traffic.** On the host's network the container has no
+  interface of its own. The packet path's is counted on its device: `ip -s link show
+  vps-psiphon`.
 - **Before 1.3 an empty region was not auto.** The image's config template carries
   `"EgressRegion": "SG"`, and the image replaces it only with a value that is not
   empty, so an empty `EGRESS_REGION` exited through Singapore. Since 1.3 the launcher
