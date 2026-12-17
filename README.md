@@ -97,7 +97,7 @@ keep — see [Updating to 2.0](#updating-to-20).
 | `--no-http` | — | with `--socks`: do not run the HTTP proxy at all |
 | `--deny-regions 'CC…'` | `RU BY IR SY CU KP CN VE` | countries the exit must never be in; checked first, in every mode. Empty disables it |
 | `--bulk-test-mb N` | 4 | size of the watchdog's throughput download, MB — about 35 GB a month at 4. `0` judges the YouTube page instead, at no extra traffic, for a host whose traffic is metered or scarce |
-| `--tunnel-pool N` | 1 | legacy, with `--socks`: tunnels this instance keeps at once, 1-32 (Psiphon's `TunnelPoolSize`) — see A pool of tunnels in one instance |
+| `--tunnel-pool N` | 1 | with `--socks`: tunnels this instance keeps at once, 1-32 (Psiphon's `TunnelPoolSize`) — see A pool of tunnels in one instance |
 | `--impersonate-youtube` | off | install curl-impersonate and let the watchdog open the page of a current YouTube video with a browser's TLS handshake, so that Google's captcha on YouTube is seen and rotates at once; see The captcha on YouTube |
 | `--impersonate-gemini` | off | install curl-impersonate and send the Gemini check's page request and message with a browser's TLS handshake, so that a captcha Google shows browsers opening Gemini's page on the exit is seen and rotates at once — for a node whose Gemini leaves through the tunnel while `www.google.com` does not; see A captcha that cannot be solved. Until 1.5 this was `--impersonate`, and `--update` keeps a stored one as this |
 | `--seek-gl-ru` | off | keep only an exit Google places in Russia (`"GL":"RU"`) and rotate every other one at once — for a tunnel that carries YouTube alone; see Looking for a Russian verdict |
@@ -303,28 +303,9 @@ A client that sends nothing while it waits for a slow answer loses the connectio
 dropped from its tracking and taken up again by the next packet — and the same idle
 connection was alive at the end of every test.
 
-**Hundreds of connections.** Measured on 2026-12-17 on an idle host: 300 downloads at
-50 KB/s each, 123 Mbit/s together, through one tunnel; 21 runs per path, over seven countries
-and a fresh server for each run. Beside the downloads, new requests went through the same
-tunnel; then the downloads were cut off.
-
-| | SOCKS5, 1 MB window | Packet path |
-|---|---|---|
-| Runs that carried the load (110 Mbit/s or more) | 9 of 21 | 15 of 21 |
-| Gemini's page beside the load, median | not loaded within 25 s | 1.8 s |
-| Still no answer 24 s after the downloads were cut | 12 of 21 | none: 0–2 s |
-
-Some servers could not carry the load by either path. On four exits drawn for both, the packet
-path carried 114–123 Mbit/s and the SOCKS5 2–68. With the load doubled to 246 Mbit/s, the
-packet path still carried 222–246 through 8 of 14 exits near the host.
-
-The difference is the queue. The window is how much Psiphon's server may send ahead, and every
-SOCKS5 connection has one of its own, so hundreds of connections add up to hundreds of
-megabytes: see [The window per connection](#the-window-per-connection). The packet path has one
-window for all its traffic.
-
-**The speed.** That one window also sets the packet path's ceiling: the whole instance moves at
-most a window per round trip. Psiphon's default is 512 KB; the launcher sets the largest value
+**The speed.** The packet path has one window for all its traffic — every SOCKS5 connection has
+one of its own — and it sets the ceiling: the whole instance moves at most a window per round
+trip. Psiphon's default is 512 KB; the launcher sets the largest value
 Psiphon accepts, 4 MB (`SSHPacketTunnelChannelWindowSize` 128). Through one US exit at a round
 trip of 115–127 ms, four downloads at once:
 
@@ -338,7 +319,8 @@ trip of 115–127 ms, four downloads at once:
 Until 2.0 the launcher left the default, so a US exit gave a whole instance about 23 Mbit/s.
 Near the host the round trip is short and the window does not matter: there the packet path
 carried about 30 MB/s whatever the number of connections, at 512 KB and at 4 MB alike, against
-66–80 MB/s through the SOCKS5. **For YouTube in volume choose near countries, not the US.**
+66–80 MB/s through the SOCKS5. For YouTube in volume, near
+countries have more to give than the US.
 
 **The first packet.** The server takes the client's address from the first packet of a
 session and sends every reply there. So nothing but traffic from the tun address is routed
@@ -352,8 +334,7 @@ single lock, packet by packet, with no queue and no fairness between them
 (`handshakeTransport.writePacket` in Psiphon's SSH fork). Every SOCKS5 connection is a
 channel of its own; the packet path is one channel for everything sent into the tun device.
 So while many SOCKS5 connections were busy in the same tunnel, the whole packet path got
-about the share of one of them: beside 300 downloads through the SOCKS5 it moved 158 KB/s of
-the tunnel's 22.4 MB/s, and on tunnels carrying 150–370 connections of real users, mostly
+about the share of one of them: on tunnels carrying 150–370 connections of real users, mostly
 video, 16–21 KB/s, where new connections through it stopped completing. From 1.4 to 1.9 an
 instance ran both, and that is how Gemini stopped loading beside YouTube. To carry both kinds
 of traffic, run two instances.
@@ -462,14 +443,13 @@ falls through to the general rule.
 
 ### A pool of tunnels in one instance
 
-**Legacy, and only with `--socks`:** with a tun device Psiphon's client refuses to run more than
-one tunnel. The pool was built against bad tunnels, which turned out to be Psiphon's in-proxy
-ones, and a pool does not avoid those — see
-[Bad tunnels: what they turned out to be](#bad-tunnels-what-they-turned-out-to-be). What is
-left for it is a heavy load, and there the packet path does better through a single tunnel. To
-divide a load further, separate instances (previous section) are the better tool: each user
-keeps one exit address, and each watchdog judges the one tunnel its traffic uses. The pool
-stays because it is an option of Psiphon's own core.
+Only with `--socks`: with a tun device Psiphon's client refuses to run more than one tunnel.
+A pool divides a load between servers. It is no cure for Psiphon's in-proxy tunnels, which it
+was first built against — see
+[Bad tunnels: what they turned out to be](#bad-tunnels-what-they-turned-out-to-be). Separate
+instances (previous section) divide a load too, by where it comes from: each user then keeps
+one exit address, and each watchdog judges the one tunnel its traffic uses. Which suits a node
+depends on its traffic; both are there to be tried.
 
 `--tunnel-pool N` (1-32, default 1) sets Psiphon's own `TunnelPoolSize`: the instance
 keeps up to N tunnels open at once, each to a server of its own, all in one country, and
@@ -1237,7 +1217,7 @@ is run as a command.
 | `MIN_THROUGHPUT_KBPS=800` | throughput floor in KB/s: the rate of the watchdog's download after its first byte, or of the YouTube page at `BULK_TEST_MB=0`. One value for every node; change it only for a node that genuinely cannot reach it. `0` disables the check |
 | `BULK_TEST_MB=4` | size of that download, MB; about 35 GB a month at 4. `0` judges the page instead, at no extra traffic |
 | `FAIL_THRESHOLD=2` | slow checks in a row that rotate a slow tunnel; `--turbo` sets `1` |
-| `TUNNEL_POOL_SIZE=1` | legacy: tunnels kept open at once, 1-32; applies from the next restart (`systemctl restart vps-psiphon`) |
+| `TUNNEL_POOL_SIZE=1` | with `--socks`: tunnels kept open at once, 1-32; applies from the next restart (`systemctl restart vps-psiphon`) |
 | `REGION_POOL='DE NL FR'` | countries each rotation advances through; empty pins rotations to `EGRESS_REGION` |
 | `DENY_REGIONS='RU BY IR SY CU KP CN VE'` | countries the exit must never be in. Checked first, in every mode but `--seek-gl-ru`; empty disables it |
 | `SEEK_GL_RU=0` | `1`: keep only an exit Google places in Russia — set it with `--seek-gl-ru`, which also refuses the settings that contradict it |
@@ -1317,22 +1297,6 @@ outright. It changes nothing for Gemini, whose answers are small. The YouTube pa
 1.3–1.7x: it is smaller than the window, which is also why the watchdog now judges a
 larger download instead — see the slow-tunnel check.
 
-**With hundreds of connections 1 MB has a price**, found on 2026-12-17. What the server has
-already sent has to be delivered even if nobody reads it any more: a viewer closes a video, and
-up to a window of it still comes, ahead of every new request. 300 downloads at 50 KB/s, cut
-after 25 s, through one and the same exit:
-
-| Window | Went on arriving | First new request answered after |
-|---|---|---|
-| 128 KB | 24–28 MB | 2.6–2.7 s |
-| 256 KB | 61 MB | 7.6 s |
-| 512 KB | ~135 MB | 15.9 s |
-| 1 MB | over 157 MB in 20 s, and not over | no answer within 22 s |
-
-That is one more reason why the packet path is the default. With `--socks` on a busy node the
-window is `WINDOW` in `/usr/local/sbin/vps-psiphon-run`, read at every start; an update writes
-it anew.
-
 ### Bad tunnels: what they turned out to be
 
 Most of what the watchdog has had to rotate on busy exits — tunnels that report
@@ -1351,7 +1315,7 @@ because each looked right at the time and the measurements behind them still sta
    day. A pool of three tunnels in one instance (`--tunnel-pool`) ran for a week against
    a single tunnel on a twin host: rotations for a dead SOCKS fell from 11 to under 3 a
    day, while the share of slow checks did not move beyond noise. It treated the
-   symptom — a dead member was carried by the other two — and is legacy now.
+   symptom: a dead member was carried by the other two.
 4. **The host's port** (October). Published here as the cause, and wrong. The two hosts
    shared an "up to 1 Gbit/s" port that ran at its guaranteed 100 Mbit/s on average,
    and when their users moved to another host, slow checks on one of them fell from 24%
@@ -1393,8 +1357,9 @@ checks on in-proxy tunnels fell below the floor 78% of the time (median 312 KB/s
 direct ones 12.5% (median 3074 KB/s); from the week in-proxy took hold, 75–90% of that
 host's checks below the floor came from tunnels that lived under an hour. A host with a
 dedicated 10 Gbit/s port went through the same storm one evening, 15 of its 16 tunnels
-in-proxy — no port would have helped. UDP as such is not the problem: `QUIC-OSSH`
-tunnels held for more than a day.
+in-proxy — no port would have helped. UDP as such was not the problem there: `QUIC-OSSH`
+tunnels held for more than a day. Under a heavier load of video they turned out to be a
+problem of their own — see [QUIC under a load of video](#quic-under-a-load-of-video).
 
 The protocol of a past tunnel was read from Psiphon's store of dial parameters
 (`psiphon.boltdb`: a `LastUsedTimestamp` and a `TunnelProtocol` per server, a day or so
@@ -1409,7 +1374,7 @@ launcher therefore writes, at every start:
 
 - `"DisableTactics": true` — no tactics are requested or applied;
 - `"LimitTunnelProtocols"` — the protocols Psiphon itself offered these exits, minus
-  the three in-proxy ones.
+  the three in-proxy ones and, since 2.0, `QUIC-OSSH` — see the next section.
 
 Diagnostic notices are left at Psiphon's default, off. They are the only notices that
 name a tunnel's protocol, but on a busy exit they ran to about 25 MB a day — 140 lines a
@@ -1426,6 +1391,27 @@ exist for censored networks, and an exit does not sit on one.
 
 Psiphon's tactics and its in-proxy network serve the people they were built for, and
 serve them well. An exit server carrying a host's traffic is simply not that case.
+
+### QUIC under a load of video
+
+Of the direct protocols, `QUIC-OSSH`, the one over UDP, fails under the traffic of many
+viewers. In the journals of five busy lanes from 2026-11-13 to 2026-12-17, the first check of
+a new tunnel failed on speed (slow, dead or stalled; country and captcha left out) for 89 of
+148 QUIC tunnels, 60%, against 97 of 522 SSH and OSSH ones, 19%. It held in every country and
+every half of the month; in the evening it was 70% against 26%, and on the busiest lane 54 of
+59 QUIC tunnels failed. On lanes carrying Gemini alone the difference was gone, 4% against
+1–2%: it takes a load.
+
+A test on 2026-12-18 reproduced it. Simulated viewers took chunks of 0.3–5.5 MB at full speed
+with pauses of 3–15 s, the pattern measured on a busy lane, at 130 and 260 Mbit/s per lane,
+five lanes at once, each on a server of its own. A run counted as bad when a chunk usually
+took over a second or its slowest 5% over five seconds. With a QUIC tunnel in the run, 68%
+were bad at 130 Mbit/s and 89% at 260; without one, 6% and 21%.
+
+It is not the host's UDP receive buffer, left at Linux's default: in 29 of 55 bad QUIC runs
+the buffer did not drop a single packet, while the good ones dropped more. What slows QUIC
+down lies beyond the host and could not be told apart from here. So the launcher leaves
+`QUIC-OSSH` out of `LimitTunnelProtocols`, and the client dials over TCP alone.
 
 ## Pitfalls
 

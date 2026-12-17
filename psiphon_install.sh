@@ -12,8 +12,8 @@
 # binding a connection to the device's address. With --socks it is a SOCKS5 on a
 # host-private address instead. Psiphon's servers close a SOCKS connection after 30 s
 # without a byte, and a model working on a hard task can stay silent longer; the packet
-# path has no such cut, and it holds up better under hundreds of connections. The SOCKS5 is
-# for a host or an xray the packet path does not suit. systemd owns the lifecycle, and a watchdog rotates the tunnel
+# path has no such cut. The SOCKS5 in turn can run over several tunnels at once and needs
+# neither a tun device nor xray on the host's network. systemd owns the lifecycle, and a watchdog rotates the tunnel
 # when the exit stops being usable.
 #
 # Installs, for the first instance (--instance N adds -N to every name below: each
@@ -81,13 +81,12 @@ A run installs afresh, with these flags and the defaults; it keeps nothing from 
 earlier install. To update and keep the settings: vps-psiphon update [--force].
   --packet             xray reaches the tunnel by the packet path: a tun device it
                        binds its connections to. The default. A connection may stay
-                       silent as long as a model thinks, and the tunnel stays
-                       responsive under hundreds of connections. Needs xray on the
-                       host's network and Linux 5.7+.
-  --socks              xray reaches the tunnel through a SOCKS5 instead: for an xray
-                       off the host's network, an older kernel, or an outbound you
-                       do not want to change. Psiphon's servers close a connection
-                       silent for 30 s, which breaks off a long answer of a model.
+                       silent as long as a model thinks. Always one tunnel. Needs
+                       xray on the host's network and Linux 5.7+.
+  --socks              xray reaches the tunnel through a SOCKS5 instead. Can run over
+                       several tunnels (--tunnel-pool) and needs neither of those
+                       two. Psiphon's servers close a connection silent for 30 s,
+                       which breaks off a long answer of a model.
   --region CC[,CC…]    egress country (ISO 3166-1 alpha-2). Empty = auto, the
                        fastest server in any country. Several, comma-separated,
                        form a POOL: every rotation advances to the next country,
@@ -116,12 +115,11 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
                        about 35 GB a month through the tunnel. 0 judges the rate
                        of the YouTube page instead, at no extra traffic — for a
                        host with metered or scarce traffic.
-  --tunnel-pool N      legacy, with --socks: tunnels this instance keeps open at
-                       once, 1-32, default 1 (Psiphon's TunnelPoolSize), all in one
-                       country. New connections spread over them, so one user may
-                       leave from several addresses at once, a check of the watchdog
-                       sees one tunnel, and a rotation restarts them all. To divide
-                       a heavy load, prefer --instance.
+  --tunnel-pool N      with --socks: tunnels this instance keeps open at once, 1-32,
+                       default 1 (Psiphon's TunnelPoolSize), all in one country. New
+                       connections spread over them, which divides a heavy load; one
+                       user may then leave from several addresses at once, a check of
+                       the watchdog sees one tunnel, and a rotation restarts all.
   --impersonate-youtube
                        install curl-impersonate and let the watchdog open the page
                        of a current YouTube video with a browser's TLS handshake.
@@ -275,11 +273,11 @@ on it has one of the two, and only you know which one your xray uses.
       Measured with an idle connection to Antigravity's API host: closed after 28-30 s
       through the SOCKS5 of seven tunnels, still open at the end of every test, 120-200 s,
       on the packet path. This project is first of all a way to Google's AI, so the packet
-      path is the default. It also held up better under load: with 300 downloads at once,
-      new connections went on being answered where the SOCKS5 often fell silent.
+      path is the default.
 
-  The SOCKS5 — for an xray that is not on the host's network, for a kernel older than 5.7,
-      or if you want to change nothing in xray now.
+  The SOCKS5 — what there was from the first version on. It can divide a heavy load between
+      several tunnels (--tunnel-pool), and works with an xray that is not on the host's
+      network and on a kernel older than 5.7.
 
 To keep the SOCKS5, with nothing to change in xray:
 
@@ -809,10 +807,10 @@ BIND=$BIND
 SOCKS_PORT=$SOCKS_PORT
 HTTP_PORT=$HTTP_PORT
 PUBLISH_HTTP=$PUBLISH_HTTP
-# Legacy. Tunnels the client keeps open at once (Psiphon's TunnelPoolSize), 1-32, all in
-# one country. New connections spread over them. The price: one user leaves from several
-# addresses at once, each check of the watchdog sees whichever tunnel takes its
-# connections, and a rotation restarts them all. Separate instances divide a load better.
+# Tunnels the client keeps open at once (Psiphon's TunnelPoolSize), 1-32, all in one
+# country. New connections spread over them, which divides a heavy load. The price: one
+# user leaves from several addresses at once, each check of the watchdog sees whichever
+# tunnel takes its connections, and a rotation restarts them all.
 TUNNEL_POOL_SIZE=$TUNNEL_POOL"
 fi
 
@@ -1002,9 +1000,13 @@ if [ -f "$cfg" ]; then
   # a volunteer's link such a tunnel almost always died within minutes or crawled at a
   # few hundred KB/s — a lottery on the volunteer's link, with few winning tickets — while
   # a direct one carried megabytes a second for hours; each rotation drew in-proxy again. Tactics override this file, so the switch that holds is to turn them
-  # off. The protocol limit then stands: what Psiphon itself offered, minus in-proxy.
+  # off. The protocol limit then stands: what Psiphon itself offered, minus in-proxy —
+  # and minus QUIC-OSSH. Under a load of video a QUIC tunnel failed its first check on
+  # speed three times as often as an SSH or OSSH one (60% against 19% of tunnels on five
+  # busy lanes over a month; on the busiest, 54 of 59), and the host's UDP buffer was not
+  # the cause. What is left goes over TCP.
   setline DisableTactics true
-  setline LimitTunnelProtocols '["SSH", "OSSH", "QUIC-OSSH", "TLS-OSSH", "SHADOWSOCKS-OSSH", "UNFRONTED-MEEK-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH", "UNFRONTED-MEEK-SESSION-TICKET-OSSH", "FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH"]'
+  setline LimitTunnelProtocols '["SSH", "OSSH", "TLS-OSSH", "SHADOWSOCKS-OSSH", "UNFRONTED-MEEK-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH", "UNFRONTED-MEEK-SESSION-TICKET-OSSH", "FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH"]'
   # Diagnostic notices are left at Psiphon's default, off. They are the only notices that
   # name a tunnel's protocol, but on a busy exit they ran to some 25 MB a day, nearly all
   # of it one line per failed user connection; the watchdog reads the protocol from the
