@@ -752,6 +752,13 @@ minutes instead of five.
 is the same rule with a threshold of one — `FAIL_THRESHOLD=1` in
 `/etc/default/vps-psiphon` — and every other trigger rotates at the first failure anyway.
 
+It was added after one evening, 16 December 2026. A tunnel read slow at 22:13:09 and was
+rotated at its second check, at 22:18:35. Two exits Google placed in Russia were gone in
+seconds; the next one read 74 KB/s at 22:20:30, then died, and was rotated at 22:26:44. A
+good tunnel was up at 22:26:54, 13 min 45 s after the first slow reading, and 11 min 40 s
+of that were the two waits for a second check. With turbo and the same exits it would have
+taken about two minutes.
+
 What it buys is the five minutes between the two checks, during which a tunnel that will
 not recover goes on serving users. What it costs is the tunnels that would have recovered.
 On one node, fourteen tunnels over 9–17 December 2026, 310 tunnels that read slow once got
