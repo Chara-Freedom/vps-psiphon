@@ -1413,6 +1413,18 @@ the buffer did not drop a single packet, while the good ones dropped more. What 
 down lies beyond the host and could not be told apart from here. So the launcher leaves
 `QUIC-OSSH` out of `LimitTunnelProtocols`, and the client dials over TCP alone.
 
+### Meek
+
+The `MEEK` protocols wrap the tunnel in ordinary HTTP requests. They were made to hide
+Psiphon from a censor, which an exit does not need, and they cost time: a small request
+through a meek tunnel to a US server took 1.25 s, where SSH takes about 0.15 s. What they
+limit is one connection, not the tunnel. On 2026-12-18 an instance allowed meek alone carried
+2.2–2.5 MB/s over one connection through a US server and 10.2 MB/s over eight at once;
+through servers in NL and DE, 7–9 and 28–44 MB/s. In a month of journals of busy lanes, 4 of
+19 tunnels over `UNFRONTED-MEEK-OSSH` failed their first check on speed, against 15% over
+SSH: not worse, on a small sample. So meek stays in the list. The watchdog measures one
+connection, and a meek tunnel can read slower to it than it is for users, who open many.
+
 ## Pitfalls
 
 - **`ListenInterface` is load-bearing.** The client runs on the host's network, and the
