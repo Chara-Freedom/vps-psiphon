@@ -38,7 +38,7 @@
 # container, the image and itself.
 set -euo pipefail
 
-VERSION=1.8
+VERSION=1.9
 IMAGE="${IMAGE:-swarupsengupta2007/psiphon:latest}"
 INSTANCE=1
 # Chosen after preflight: the default address exists only once docker is running.
@@ -58,6 +58,8 @@ TUNNEL_POOL=""; TUNNEL_POOL_SET=0
 IMPERSONATE_YOUTUBE=0; IMPERSONATE_YOUTUBE_SET=0
 IMPERSONATE_GEMINI=0; IMPERSONATE_GEMINI_SET=0
 SEEK_GL_RU=0; SEEK_GL_RU_SET=0
+# Slow checks in a row that rotate a tunnel; --turbo makes it 1.
+FAIL_THRESHOLD=2
 WATCHDOG_SET=0
 MIN_THROUGHPUT=""
 UPDATE=0
@@ -121,6 +123,10 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
                        it is not asked. Best with --impersonate-youtube, so that
                        an exit whose YouTube sends browsers to the captcha is
                        rotated too.
+  --turbo              rotate a slow tunnel at its first slow check instead of the
+                       second in a row, five minutes later. Every other failure
+                       rotates at the first anyway. The price: about half of the
+                       slow tunnels would have recovered by the second check.
   --bind ADDR          host address the SOCKS5 and HTTP proxies listen on. Default:
                        the docker0 gateway (usually 172.17.0.1), which both the
                        host and containers on the default bridge reach. It must be
@@ -135,7 +141,7 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
                        on a reinstall too. The settings only the watchdog acts on
                        are refused with it: --impersonate-youtube,
                        --impersonate-gemini, --deny-regions, --bulk-test-mb,
-                       --seek-gl-ru
+                       --seek-gl-ru, --turbo
   --update             reinstall this instance with every setting its last install
                        stored: the flags given then, the pool's current country and
                        the values edited in /etc/default/vps-psiphon. What
@@ -169,6 +175,7 @@ while [ $# -gt 0 ]; do
     --impersonate-youtube)    IMPERSONATE_YOUTUBE=1; IMPERSONATE_YOUTUBE_SET=1; shift ;;
     --impersonate-gemini)     IMPERSONATE_GEMINI=1;  IMPERSONATE_GEMINI_SET=1;  shift ;;
     --seek-gl-ru)             SEEK_GL_RU=1;          SEEK_GL_RU_SET=1;          shift ;;
+    --turbo)         FAIL_THRESHOLD=1;       shift   ;;
     --http|--no-impersonate-youtube|--no-impersonate-gemini|--no-seek-gl-ru)
       echo "$1 is gone in 1.6: a run installs afresh and keeps nothing, so leave out what" >&2
       echo "you do not want. To keep the settings of the last install: vps-psiphon update" >&2
@@ -250,6 +257,7 @@ if [ "$UPDATE" = 1 ]; then
   [ -n "$V" ] || V="$(stored IMPERSONATE)"
   [ -n "$V" ] && IMPERSONATE_GEMINI="$V"
   V="$(stored SEEK_GL_RU)";    [ -n "$V" ] && SEEK_GL_RU="$V"
+  V="$(stored FAIL_THRESHOLD)"; [ -n "$V" ] && FAIL_THRESHOLD="$V"
   # Before 1.6 the watchdog's switch was not stored; the timer's own state tells it.
   V="$(stored WATCHDOG)"
   if [ -z "$V" ]; then
@@ -401,6 +409,7 @@ if [ "$WATCHDOG" = 0 ]; then
   [ "$DENY_REGIONS_SET" = 1 ] && WD_ONLY="$WD_ONLY --deny-regions"
   [ "$BULK_TEST_SET" = 1 ] && WD_ONLY="$WD_ONLY --bulk-test-mb"
   [ "$SEEK_GL_RU" = 1 ] && WD_ONLY="$WD_ONLY --seek-gl-ru"
+  [ "$FAIL_THRESHOLD" = 1 ] && WD_ONLY="$WD_ONLY --turbo"
   [ -n "$WD_ONLY" ] && conflict "--no-watchdog ($(from "$WATCHDOG_SET")) with$WD_ONLY ($(from 1)): these are the
      watchdog's settings, and without it nothing acts on them. Leave out one side."
 fi
@@ -691,10 +700,11 @@ TUN_TABLE=$TUN_TABLE
 # a country failure and a Gemini refusal rotate at once. In a row, not within a window:
 # at the floor a degraded tunnel fails every check, while a passing check between two
 # slow ones is mostly load swinging in the evening — and a good exit, once rotated away,
-# is hard to win back. There is no cooldown: the count starts at zero after a rotation,
-# so a slow tunnel always gets two checks. A cooldown could only delay a rotation, never
-# prevent one, and the exit it held was a known-bad one.
-FAIL_THRESHOLD=2
+# is hard to win back. 1 is the turbo mode, set by --turbo: the first slow check rotates,
+# the first check of a new tunnel included. There is no cooldown: the count starts at
+# zero after a rotation. A cooldown could only delay a rotation, never prevent one, and
+# the exit it held was a known-bad one.
+FAIL_THRESHOLD=$FAIL_THRESHOLD
 # Countries to rotate through, space separated; empty keeps rotations inside
 # EGRESS_REGION. A retry then draws on another country's servers.
 REGION_POOL='$REGION_POOL'
@@ -1099,7 +1109,7 @@ chmod 755 "/usr/local/sbin/$P-youtube-check"
 put "/usr/local/sbin/$P-watchdog" <<'WD'
 #!/usr/bin/env bash
 # Rotation triggers. Each rotates at the first failure except a slow tunnel (5), which
-# waits for FAIL_THRESHOLD failures in a row:
+# waits for FAIL_THRESHOLD failures in a row — two, or one with --turbo:
 #   1. tunnel dead       — SOCKS does not answer.
 #   2. denied country    — Google places the exit in DENY_REGIONS. Checked first. Not
 #      asked with SEEK_GL_RU=1, nor is 3: there only trigger 10 judges the verdict.
@@ -1140,6 +1150,7 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 # it at once, in the same run; a decisive failure rotates again. Only a tunnel that
 # passes, or reads slow for the first time, ends the run, and the timer counts its five
 # minutes from there: a slow tunnel gets its second check five minutes after its first.
+# With --turbo a slow reading rotates again too, so only a tunnel that passes ends the run.
 # With a pool (TUNNEL_POOL_SIZE > 1) every probe rides whichever tunnel takes its
 # connection: a bad tunnel is caught when a probe lands on it, SOCKS is dead only when
 # every tunnel is, and a rotation restarts the whole pool.
@@ -1279,7 +1290,8 @@ else
   fi
 fi
 
-# Only a slow reading can be a passing dip, so only it waits for a second one in a row.
+# Only a slow reading can be a passing dip, so only it waits for a second one in a row
+# (unless FAIL_THRESHOLD is 1, the turbo mode).
 # A dead or stalled tunnel and a country failure rotate at once: in four nodes' logs the next
 # check found Google's verdict unchanged 173 times out of 173 and a dead or stalled
 # tunnel still failing 98 times out of 113 — carrying nothing meanwhile — while a slow
@@ -1348,7 +1360,7 @@ if [ "$fails" -ge "${FAIL_THRESHOLD:-2}" ] || [ "$decisive" = 1 ]; then
   rm -rf "${c:?}"/*; mkdir -p "$c"; chown -R 1000:1000 "$c"
   systemctl start @P@.service
   # The new exit is judged as soon as its tunnel answers — in its first seconds it reads
-  # as it will later (trigger 5) — so a decisive failure costs seconds, not five minutes.
+  # as it will later (trigger 5) — so a failure that rotates costs seconds, not five minutes.
   # It used to wait 45 s for the tunnel; that is the most it waits now.
   deadline=$(( $(date +%s) + 45 ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
@@ -1406,6 +1418,7 @@ status() {
   echo "container : $(docker ps --filter "name=^${NAME}$" --format '{{.Status}}' || echo 'DOWN')"
   echo "service   : $(systemctl is-active @P@.service) / $(systemctl is-enabled @P@.service 2>/dev/null)"
   echo "watchdog  : $(systemctl is-active @P@-watchdog.timer) / $(systemctl is-enabled @P@-watchdog.timer 2>/dev/null)"
+  [ "${FAIL_THRESHOLD:-2}" = 1 ] && echo "turbo     : on   (--turbo: a slow tunnel is rotated at its first slow check)"
   echo "socks     : ${BIND}:${SOCKS_PORT}   (region requested: ${EGRESS_REGION:-auto})"
   [ -n "${REGION_POOL:-}" ] && echo "pool      : ${REGION_POOL}   (each rotation advances one step)"
   if [ "${SEEK_GL_RU:-0}" = 1 ]; then

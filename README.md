@@ -90,6 +90,7 @@ interface.
 | `--impersonate-youtube` | off | install curl-impersonate and let the watchdog open the page of a current YouTube video with a browser's TLS handshake, so that Google's captcha on YouTube is seen and rotates at once; see The captcha on YouTube |
 | `--impersonate-gemini` | off | install curl-impersonate and send the Gemini check's page request and message with a browser's TLS handshake, so that a captcha Google shows browsers opening Gemini's page on the exit is seen and rotates at once — for a node whose Gemini leaves through the tunnel while `www.google.com` does not; see A captcha that cannot be solved. Until 1.5 this was `--impersonate`, and `--update` keeps a stored one as this |
 | `--seek-gl-ru` | off | keep only an exit Google places in Russia (`"GL":"RU"`) and rotate every other one at once — for a tunnel that carries YouTube alone; see Looking for a Russian verdict |
+| `--turbo` | off | rotate a slow tunnel at its first slow check instead of the second in a row; see Turbo mode |
 | `--bind ADDR` | docker0 gateway | host address the proxies listen on; the first IPv4 address of its interface |
 | `--bind-loopback` | — | listen on `127.0.0.1` instead of the gateway |
 | `--image REF` | `swarupsengupta2007/psiphon:latest` | container image |
@@ -105,11 +106,11 @@ still dials the old ones.
 Settings that contradict each other are refused before anything is written — all of them
 at once, each with where its value came from: this run's flags, the default, or with
 `--update` the stored settings. They are `--bind` together with `--bind-loopback`,
-`--http-port` with `--no-http`, the SOCKS5 and the HTTP proxy on one port, `--no-watchdog`
-together with any setting only the watchdog acts on — `--impersonate-youtube`,
-`--impersonate-gemini`, `--deny-regions`, `--bulk-test-mb`, `--seek-gl-ru`: stored, nothing
-would act on them — and `--seek-gl-ru` together with `--impersonate-gemini` or a
-`--deny-regions` that names RU.
+`--http-port` with `--no-http`, the SOCKS5 and the HTTP proxy on one port,
+`--no-watchdog` together with any setting only the watchdog acts on —
+`--impersonate-youtube`, `--impersonate-gemini`, `--deny-regions`, `--bulk-test-mb`,
+`--seek-gl-ru`, `--turbo`: stored, nothing would act on them — and `--seek-gl-ru`
+together with `--impersonate-gemini` or a `--deny-regions` that names RU.
 
 ### Updating
 
@@ -468,8 +469,9 @@ For instance N > 1, every name above carries `-N`: `/etc/default/vps-psiphon-2`,
 ## The watchdog
 
 Rotation triggers. Each rotates at the first failure except a slow tunnel, which waits for
-a second failure in a row; the seventh applies only with `--impersonate-gemini`, the
-ninth only with `--impersonate-youtube`, the tenth only with `--seek-gl-ru`:
+a second failure in a row unless `--turbo` is on; the seventh applies only with
+`--impersonate-gemini`, the ninth only with `--impersonate-youtube`, the tenth only with
+`--seek-gl-ru`:
 
 1. **tunnel dead** — SOCKS does not answer.
 2. **denied country** — Google places the exit in a sanctioned or Google-blocked
@@ -609,14 +611,14 @@ and stops if it cannot. Should it go missing all the same, the watchdog does not
 around it: it logs an `ERROR`, judges and rotates nothing, and its unit fails until the
 installer is run again; the checks, run by hand or by `status`, print `ERROR` and exit 5.
 
-Only a slow tunnel waits for a second failure in a row. Every other trigger is decisive:
-one failure rotates at once, because those do not pass by themselves. Across four
-nodes' logs — two since mid-August, two since early September — the check after a
-failure that did not rotate — ten minutes later, the interval then — found Google's
-verdict about the exit unchanged 173 times out of 173, and a dead or stalled tunnel
-still failing 98 times out of 113, carrying nothing in the meantime. A slow tunnel had
-recovered by then about half the time, 387 times out of 755, and that is what the
-second check is for.
+Only a slow tunnel waits for a second failure in a row, and with `--turbo` not even that
+one does. Every other trigger is decisive: one failure rotates at once, because those do
+not pass by themselves. Across four nodes' logs — two since mid-August, two since early
+September — the check after a failure that did not rotate — ten minutes later, the
+interval then — found Google's verdict about the exit unchanged 173 times out of 173,
+and a dead or stalled tunnel still failing 98 times out of 113, carrying nothing in the
+meantime. A slow tunnel had recovered by then about half the time, 387 times out of 755,
+and that is what the second check is for.
 
 A check during which the tunnel restarted — the installer, `rotate` or `region` — is
 not judged: its readings belong to neither tunnel, and a decisive failure among them
@@ -654,20 +656,20 @@ a rotation — a human solves a captcha in seconds — and the probe that watche
 the same search every ten minutes from the same address, was the most bot-like thing
 the watchdog did.
 
-For a slow tunnel the threshold is 2 failures in a row (`FAIL_THRESHOLD`) — a run, not
-a window. At the 800 KB/s floor a degraded tunnel fails every check: the one that once
-made a window necessary read 66, 434, 76, 100 and 89 KB/s, and it passed checks only
-because the floor was 100 then. A passing check between two slow ones is more often
-load swinging in the evening, and a good exit, once rotated away, is hard to win back:
-on one node it took ten rotations to find the next good tunnel, and on a test box two
-of four European exits drawn in one night were ones Google placed in Russia. On the
-first evening of the download test, 3 of 10 slow rotations on four nodes came from a
-failure, a pass and a failure: two on tunnels dying at 119–160 KB/s with first bytes
-taking seconds, one on a tunnel whose failures read 696 and 425 KB/s with a
-sub-second first byte. A run spares the third and keeps the first two one check longer.
-Its cost is a tunnel that alternates, which stays until two failures line up. The
-window used to be five checks, then three; a reinstall drops `FAIL_WINDOW` from the
-settings. Journal: `/var/log/vps-psiphon-watchdog.log`.
+For a slow tunnel the threshold is 2 failures in a row (`FAIL_THRESHOLD`; 1 in [turbo
+mode](#turbo-mode)) — a run, not a window. At the 800 KB/s floor a degraded tunnel fails
+every check: the one that once made a window necessary read 66, 434, 76, 100 and 89
+KB/s, and it passed checks only because the floor was 100 then. A passing check between
+two slow ones is more often load swinging in the evening, and a good exit, once rotated
+away, is hard to win back: on one node it took ten rotations to find the next good
+tunnel, and on a test box two of four European exits drawn in one night were ones Google
+placed in Russia. On the first evening of the download test, 3 of 10 slow rotations on
+four nodes came from a failure, a pass and a failure: two on tunnels dying at 119–160
+KB/s with first bytes taking seconds, one on a tunnel whose failures read 696 and 425
+KB/s with a sub-second first byte. A run spares the third and keeps the first two one
+check longer. Its cost is a tunnel that alternates, which stays until two failures line
+up. The window used to be five checks, then three; a reinstall drops `FAIL_WINDOW` from
+the settings. Journal: `/var/log/vps-psiphon-watchdog.log`.
 
 The count belongs to the tunnel it was taken on: the state file keeps the container's
 start time next to it, and a tunnel started by anything — the watchdog's own rotation,
@@ -687,14 +689,14 @@ tunnel, about 800 KB — some 7 GB a month — Gemini's page and one message, ab
 users' own Google traffic leaving through the same exit; the captcha probe was a
 different matter, an identical search query every time.
 
-There is no cooldown between rotations. The count starts at zero after each rotation,
-so a slow tunnel always gets two checks, five minutes apart, while a decisive failure
-rotates at the first, seconds after the tunnel answers. An earlier
+There is no cooldown between rotations. The count starts at zero after each rotation, so
+without `--turbo` a slow tunnel always gets two checks, five minutes apart, while a
+decisive failure rotates at the first, seconds after the tunnel answers. An earlier
 version held rotations 30 minutes apart; across five deployments over three weeks that
 cooldown held a rotation back 113 times and prevented none, because the failures that
-asked for it were still counted when it expired. All it did was keep a known-bad
-exit — dead, stalled, or one Google places in a denied country — for a median of ten
-more minutes.
+asked for it were still counted when it expired. All it did was keep a known-bad exit —
+dead, stalled, or one Google places in a denied country — for a median of ten more
+minutes.
 
 Rotation is meaningful here because Psiphon exits live on heterogeneous third-party
 infrastructure — reconnecting changes both the address and the ASN.
@@ -743,6 +745,28 @@ five minutes between them are gone. On a test box a tunnel came up 2–4 s after
 rotation began and a check took about a second, and 108 rotations an hour for an hour did
 no harm. Where no tunnel answers at all, each step is spent on timeouts — a couple of
 minutes instead of five.
+
+### Turbo mode
+
+`--turbo` rotates a slow tunnel at its first slow check instead of the second in a row. It
+is the same rule with a threshold of one — `FAIL_THRESHOLD=1` in
+`/etc/default/vps-psiphon` — and every other trigger rotates at the first failure anyway.
+
+What it buys is the five minutes between the two checks, during which a tunnel that will
+not recover goes on serving users. What it costs is the tunnels that would have recovered.
+On one node, fourteen tunnels over 9–17 December 2026, 310 tunnels that read slow once got
+a second check: 152 had recovered, 140 were still slow and 18 failed for another reason.
+So about half of the rotations turbo adds replace a tunnel that was about to recover, and
+each drops the connections open through it.
+
+The first check of a new tunnel counts too. A slow one is replaced seconds after it
+answers, in the same run, and the run ends only at a tunnel that passes — as with a
+decisive failure, with no cap. That is the point on an evening when several exits in a row
+are slow. In the same journals a new tunnel that read slow got that verdict at a median
+46 s after the rotation began, 10% of them later than two minutes; turbo replaces it then
+instead of five minutes later. It is also the risk where the slowness is the host's own,
+such as a full port: no new exit cures that, and the tunnel is then replaced over and over
+until the load drops.
 
 ### Rotating through a pool of countries
 
@@ -1142,6 +1166,7 @@ is run as a command.
 |---|---|
 | `MIN_THROUGHPUT_KBPS=800` | throughput floor in KB/s: the rate of the watchdog's download after its first byte, or of the YouTube page at `BULK_TEST_MB=0`. One value for every node; change it only for a node that genuinely cannot reach it. `0` disables the check |
 | `BULK_TEST_MB=4` | size of that download, MB; about 35 GB a month at 4. `0` judges the page instead, at no extra traffic |
+| `FAIL_THRESHOLD=2` | slow checks in a row that rotate a slow tunnel; `--turbo` sets `1` |
 | `TUNNEL_POOL_SIZE=1` | legacy: tunnels kept open at once, 1-32; applies from the next restart (`systemctl restart vps-psiphon`) |
 | `REGION_POOL='DE NL FR'` | countries each rotation advances through; empty pins rotations to `EGRESS_REGION` |
 | `DENY_REGIONS='RU BY IR SY CU KP CN VE'` | countries the exit must never be in. Checked first, in every mode but `--seek-gl-ru`; empty disables it |
