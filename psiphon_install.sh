@@ -1235,7 +1235,7 @@ put "/usr/local/sbin/$P-youtube-check" <<'YTC'
 # nothing: asked as /watch?v=, it answered 303 to /shorts/ on 13 of 30 requests (30 WARP
 # accounts), and /shorts/ sent a visitor without cookies on to the consent page on each of
 # those 13. The feed links a Short as /shorts/<id> and any other video as /watch?v=<id>.
-# Only the response head of the video's page is read. A page that says "Sign in to confirm
+# Only the response head of the video's page decides. A page that says "Sign in to confirm
 # you're not a bot" is not the captcha and judges nothing: for a visitor without an
 # account it showed on nearly every exit measured.
 set -uo pipefail
@@ -1263,9 +1263,7 @@ if [ -z "$id" ]; then
   echo "inconclusive (the feed answered ${fc:-nothing}, without a video that is not a Short)"; exit 2
 fi
 
-# Its body is cut after the first byte: only the response head decides.
-"${G[@]}" --max-time 20 -D "$d/whead" -o - "https://www.youtube.com/watch?v=$id" 2>/dev/null \
-  | head -c 1 >/dev/null
+"${G[@]}" --max-time 20 -D "$d/whead" -o /dev/null "https://www.youtube.com/watch?v=$id" 2>/dev/null
 if grep -qiE "$SORRY" "$d/whead" 2>/dev/null; then
   echo "CAPTCHA — Google sends a browser opening a current video on this exit to /sorry"; exit 3
 fi

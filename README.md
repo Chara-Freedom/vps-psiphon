@@ -1106,7 +1106,7 @@ minutes, and on 2 of 6 other exits.
 `--impersonate-youtube` makes the watchdog look for it. At every check it reads the feed
 of YouTube's own channel (about 17 KB) for the newest video that is not a Short, opens
 that video's page with the newest Chrome curl-impersonate knows, through the tunnel, and
-reads only the response head. A redirect to `/sorry` — of the feed or of the video — is
+judges by its response head alone. A redirect to `/sorry` — of the feed or of the video — is
 exit status 3, and the watchdog rotates at once; 0 is a page served, 2 anything else,
 which never rotates, and 5 a missing curl-impersonate. A page saying "Sign in to confirm
 you're not a bot" is not the captcha and judges nothing: for a visitor without an account
