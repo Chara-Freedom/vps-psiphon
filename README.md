@@ -329,6 +329,23 @@ device from the start, the client's own dials to other Psiphon servers leaked in
 another source address, and 7 of 8 new tunnels carried nothing back; with only traffic from
 the tun address routed in, 8 of 8 worked.
 
+**Under a load of video.** Measured on 2026-12-18 with simulated viewers: each took a chunk of
+0.3–5.5 MB at full speed and paused 3–15 s, the pattern measured on a busy lane. Five instances
+ran at once, each on a server of its own in a country of its own, for seven countries; `QUIC-OSSH`
+was off. A run counted as bad when a chunk usually took over a second or its slowest 5% over five
+seconds:
+
+| | ~130 Mbit/s per instance | ~290 Mbit/s |
+|---|---|---|
+| SOCKS5, one tunnel | 0 of 35 runs bad | 7 of 28 |
+| SOCKS5, two tunnels (`--tunnel-pool 2`) | 0 of 35 | 1 of 42 |
+| SOCKS5, three tunnels | 0 of 35 | 0 of 14 |
+| Packet path | 5 of 70 | 13 of 56 |
+
+On a good run a chunk took about 0.12 s by either path; the slowest 5% took 0.3 s through the
+SOCKS5 and 1.2 s by the packet path at the higher load. Most bad packet-path runs went through
+US servers, where its one window over a 120–130 ms round trip allows about 130 Mbit/s.
+
 **Why not both at once.** All SSH channels of a tunnel write to its one connection under a
 single lock, packet by packet, with no queue and no fairness between them
 (`handshakeTransport.writePacket` in Psiphon's SSH fork). Every SOCKS5 connection is a
@@ -455,6 +472,10 @@ depends on its traffic; both are there to be tried.
 keeps up to N tunnels open at once, each to a server of its own, all in one country, and
 spreads new connections over them. From 1.4 to 1.9 an instance with more than one did not
 start; 2.0 fixed that.
+
+Measured under a load of video (see [SOCKS and the packet path](#socks-and-the-packet-path)), two
+tunnels made the difference at the higher load: 1 bad run of 42 against 7 of 28 with one; a
+third added nothing.
 
 The price:
 
