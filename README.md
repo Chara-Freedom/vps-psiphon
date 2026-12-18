@@ -261,9 +261,13 @@ With `--socks`:
 }
 ```
 
-The installer prints the one you have with the addresses it actually set — copy that, not the
-sample: the tun address follows the instance number, and the SOCKS address is read from the
-host.
+These are the first instance's. Instance N has the tag `psiphon-tun-N` and the address
+`10.9.N.2`; with `--socks`, the tag `psiphon-out-N` and the port `1080+N-1`, or the one given
+with `--socks-port`. The SOCKS address is the docker0 gateway, usually `172.17.0.1` —
+`ip -4 addr show docker0` shows yours; with `--bind-loopback`, or on a host without docker0,
+it is `127.0.0.1`, and with `--bind`, the address given. The most precise source is the
+installer itself: it prints your block at the end of every install, an `update` included,
+with the address and port it actually set.
 
 Routing rules are yours to decide. Through the SOCKS5 **do not send UDP** — the Psiphon
 local proxy does not support it (see Measurements).
