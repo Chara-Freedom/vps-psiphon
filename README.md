@@ -236,7 +236,9 @@ about three seconds from launch, rather than two minutes of nothing.
   "protocol": "freedom",
   "sendThrough": "10.9.1.2",
   "streamSettings": {
-    "sockopt": { "domainStrategy": "ForceIPv4" }
+    "sockopt": {
+      "domainStrategy": "ForceIPv4"
+    }
   }
 }
 ```
@@ -449,7 +451,10 @@ hands those two bytes to routing as a number. An upstream node whose outbound ca
 ```json
 {
   "vlessRoute": "2",
-  "domain": ["domain:google.com", "geosite:google-gemini"],
+  "domain": [
+    "domain:google.com",
+    "geosite:google-gemini"
+  ],
   "outboundTag": "psiphon-tun-2"
 }
 ```

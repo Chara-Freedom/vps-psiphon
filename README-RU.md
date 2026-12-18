@@ -238,7 +238,9 @@ docker logs vps-psiphon 2>&1 | grep AvailableEgressRegions | tail -1
   "protocol": "freedom",
   "sendThrough": "10.9.1.2",
   "streamSettings": {
-    "sockopt": { "domainStrategy": "ForceIPv4" }
+    "sockopt": {
+      "domainStrategy": "ForceIPv4"
+    }
   }
 }
 ```
@@ -449,7 +451,10 @@ UUID — третью группу — что угодно: сервер по-п
 ```json
 {
   "vlessRoute": "2",
-  "domain": ["domain:google.com", "geosite:google-gemini"],
+  "domain": [
+    "domain:google.com",
+    "geosite:google-gemini"
+  ],
   "outboundTag": "psiphon-tun-2"
 }
 ```
