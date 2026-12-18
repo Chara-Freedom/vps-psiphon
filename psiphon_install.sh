@@ -40,7 +40,7 @@
 # container, the image and itself.
 set -euo pipefail
 
-VERSION=2.0
+VERSION=2.1
 IMAGE="${IMAGE:-swarupsengupta2007/psiphon:latest}"
 INSTANCE=1
 # The one path of this instance, packet or socks. Empty until it is settled below: from
@@ -1409,6 +1409,16 @@ done
 # address or no download names its exit: a change on YouTube's or Cloudflare's side must
 # not read as a dead pool and rotate it again and again.
 declare -A PGL=() PKB=()
+# The body of a pool's download, read and thrown away. When the exit its headers name has
+# been measured already, the rest is not wanted: this returns at the body's first byte,
+# and curl stops at its next write. curl writes every header to its -D file as it comes.
+pool_sink() {
+  local ip
+  head -c 1 >/dev/null
+  ip="$(tr -d '\r' < "$1" | sed -n 's/^[Cc][Ff]-[Mm][Ee][Tt][Aa]-[Ii][Pp]: *//p' | head -1)"
+  [ -n "$ip" ] && [ -n "${PKB[$ip]:-}" ] && return 0
+  cat >/dev/null
+}
 pool_check() {
   local want i page g h code size first total ip k n hf bad="" slow="" r anygl=0
   declare -gA PGL=() PKB=()
@@ -1436,12 +1446,28 @@ pool_check() {
     return 0
   fi
   [ "${#PGL[@]}" -lt "$want" ] && log "pool: ${#PGL[@]} of $want tunnels reached in $(( 4 * TUNNEL_POOL_SIZE )) tries; the rest wait for the next check"
+  # What decides at once comes first. A country that fails rotates the whole pool, so no
+  # rate is needed then, as for one tunnel.
+  for k in "${!PGL[@]}"; do
+    g="${PGL[$k]}"; r=""
+    if [ "${SEEK_GL_RU:-0}" = 1 ]; then
+      [ "$g" = RU ] || r="not-gl-ru (Google sees $g at exit $k; this tunnel looks for RU)"
+    else
+      case " ${DENY_REGIONS:-} " in
+        *" $g "*) r="denied-country (Google sees $g at exit $k — sanctioned or Google-blocked)" ;;
+      esac
+      [ -z "$r" ] && [ -n "$sr" ] && [ "$g" != "$sr" ] && r="country-mismatch (Google sees $g at exit $k, the server is in $sr)"
+    fi
+    [ -n "$r" ] && [ -z "$bad" ] && bad="$r"
+  done
   # The rate of each exit: BULK_TEST_MB from Cloudflare, counted from the first byte on,
-  # as the single tunnel's download is.
-  if [ "${BULK_TEST_MB:-0}" -gt 0 ]; then
+  # as the single tunnel's download is. A download that comes through an exit measured
+  # already is cut as soon as its headers name the exit (pool_sink), so it costs only what
+  # was on its way by then.
+  if [ -z "$bad" ] && [ "${BULK_TEST_MB:-0}" -gt 0 ]; then
     hf="$(mktemp)"
     for i in $(seq $(( 4 * TUNNEL_POOL_SIZE ))); do
-      read -r code size first total <<<"$(curl -s -o /dev/null -D "$hf" --max-time 25 "${S[@]}" \
+      read -r code size first total <<<"$(curl -s -o >(pool_sink "$hf") -D "$hf" --max-time 25 "${S[@]}" \
         -w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}' \
         "https://speed.cloudflare.com/__down?bytes=$(( BULK_TEST_MB * 1048576 ))" 2>/dev/null)"
       ip="$(tr -d '\r' < "$hf" | sed -n 's/^[Cc][Ff]-[Mm][Ee][Tt][Aa]-[Ii][Pp]: *//p' | head -1)"
@@ -1458,24 +1484,17 @@ pool_check() {
       declare -gA PGL=(); return 1
     fi
   fi
-  # Each exit on its own: what decides at once first, then the rate.
+  # Each exit on its own: its rate against the floor, and a line in the journal.
   for k in "${!PGL[@]}"; do
-    g="${PGL[$k]}"; r=""
-    if [ "${SEEK_GL_RU:-0}" = 1 ]; then
-      [ "$g" = RU ] || r="not-gl-ru (Google sees $g at exit $k; this tunnel looks for RU)"
-    else
-      case " ${DENY_REGIONS:-} " in
-        *" $g "*) r="denied-country (Google sees $g at exit $k — sanctioned or Google-blocked)" ;;
-      esac
-      [ -z "$r" ] && [ -n "$sr" ] && [ "$g" != "$sr" ] && r="country-mismatch (Google sees $g at exit $k, the server is in $sr)"
-    fi
-    if [ -z "$r" ] && [ -n "${PKB[$k]:-}" ] && [ "${MIN_THROUGHPUT_KBPS:-0}" -gt 0 ] &&
+    g="${PGL[$k]}"
+    if [ -n "${PKB[$k]:-}" ] && [ "${MIN_THROUGHPUT_KBPS:-0}" -gt 0 ] &&
        [ "${PKB[$k]}" -lt "$MIN_THROUGHPUT_KBPS" ]; then
       slow="slow-tunnel (${PKB[$k]} KB/s < ${MIN_THROUGHPUT_KBPS} KB/s floor at exit $k)"
     fi
-    [ -n "$r" ] && [ -z "$bad" ] && bad="$r"
     if [ -n "${PKB[$k]:-}" ]; then
       log "throughput ${PKB[$k]} KB/s (country $g, server ${sr:-?}, exit $k; ${#PGL[@]} of $want tunnels seen)"
+    elif [ -n "$bad" ]; then
+      log "country $g, server ${sr:-?}, exit $k; ${#PGL[@]} of $want tunnels seen (no download: the pool rotates for its country)"
     elif [ "${BULK_TEST_MB:-0}" -gt 0 ]; then
       log "country $g, server ${sr:-?}, exit $k; ${#PGL[@]} of $want tunnels seen; its download did not come"
     else
@@ -1979,14 +1998,28 @@ echo
 if [ "$MODE" = packet ]; then
   say "xray outbound — the packet path:"
   cat <<OUT
-    { "tag": "$TUN_TAG", "protocol": "freedom", "sendThrough": "$TUN_ADDR",
-      "streamSettings": { "sockopt": { "domainStrategy": "ForceIPv4" } } }
+    {
+      "tag": "$TUN_TAG",
+      "protocol": "freedom",
+      "sendThrough": "$TUN_ADDR",
+      "streamSettings": {
+        "sockopt": {
+          "domainStrategy": "ForceIPv4"
+        }
+      }
+    }
 OUT
 else
   say "xray outbound — the SOCKS5:"
   cat <<OUT
-    { "tag": "$OUT_TAG", "protocol": "socks",
-      "settings": { "address": "$BIND", "port": $SOCKS_PORT } }
+    {
+      "tag": "$OUT_TAG",
+      "protocol": "socks",
+      "settings": {
+        "address": "$BIND",
+        "port": $SOCKS_PORT
+      }
+    }
 OUT
 fi
 if [ -n "$PATH_GONE" ]; then
