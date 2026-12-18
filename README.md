@@ -500,12 +500,26 @@ The price:
 **How the watchdog judges a pool.** It judges every tunnel, each known by its exit address.
 New connections are dealt out across the tunnels, so it repeats its requests until it has
 reached each of them: YouTube's page names the address it saw (`"remoteHost"`) beside its
-verdict (`"GL"`), and Cloudflare's test download (`speed.cloudflare.com/__down`) names it in a header,
-`cf-meta-ip`. A Psiphon server's own address is usually not its exit's,
-so the exit is the only name a tunnel has. One bad tunnel fails the check. The journal gets
-one line per tunnel — `exit 172.234.176.190; 2 of 2 tunnels seen` — and `status` shows the
-client's count. `vps-psiphon update` keeps the setting; a fresh install without `--tunnel-pool`
+verdict (`"GL"`), and Cloudflare's test download (`speed.cloudflare.com/__down`) names it in
+a header, `cf-meta-ip`. A Psiphon server's own address is usually not its exit's, so the
+exit is the only name a tunnel has. One bad tunnel fails the check. A country that fails
+rotates the pool before anything is downloaded, and a download that comes through an exit
+measured already is cut as soon as its headers name the exit. The journal gets one line per
+tunnel — `exit 172.234.176.190; 2 of 2 tunnels seen` — and `status` shows the client's
+count. `vps-psiphon update` keeps the setting; a fresh install without `--tunnel-pool`
 returns to one tunnel.
+
+**What a pool costs in checks.** The client hands new connections to its tunnels in turn,
+and the users' own connections move that turn, so on a busy node the watchdog reaches a
+tunnel at random. Measured on a test node with the turn made random, 20 checks of a pool
+of two: 3.3 downloads a check on average, 2 at best and 8 at worst. A download cut at its
+headers still costs what was on its way by then — 1.06 MB, the SSH channel's 1 MB window —
+against 4.24 MB whole, so a check took 9.9 MB of tunnel traffic where whole downloads would
+have taken 14 MB, and one tunnel takes 4.2. YouTube's page is read whole, about 950 KB of
+tunnel traffic, as many times as it takes to see every tunnel. Cut after the address, it
+cost a third less on average, anywhere from a tenth to a half; over 300 reads on 20 exits
+Google's verdict was the same however the page was read, and a third of a page was not
+worth a second way of reading it.
 
 ## Managing it
 
@@ -767,8 +781,9 @@ A check runs five minutes after the previous run ended, down from ten minutes be
 checks once: a dead tunnel is seen about two and a half minutes after it dies on
 average. A run that rotates goes on to check the new tunnel at once, so a slow tunnel is
 rotated five minutes after its first failure. Each run fetches YouTube's front page through the
-tunnel, about 800 KB — some 7 GB a month — Gemini's page and one message, about 850 KB
-— some 7 GB — and the 4 MB download, about 35 GB a month, which is noise next to the
+tunnel, about 900 KB — some 8 GB a month — Gemini's page and one message, about 900 KB
+— some 8 GB — and the 4 MB download, about 35 GB a month (a pool takes more, see "What a
+pool costs in checks"), which is noise next to the
 users' own Google traffic leaving through the same exit; the captcha probe was a
 different matter, an identical search query every time.
 
