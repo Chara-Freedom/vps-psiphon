@@ -500,8 +500,7 @@ The price:
 **How the watchdog judges a pool.** It judges every tunnel, each known by its exit address.
 New connections are dealt out across the tunnels, so it repeats its requests until it has
 reached each of them: YouTube's page names the address it saw (`"remoteHost"`) beside its
-verdict (`"GL"`) — some 64 KB in, so the first 300 KB of the page are read — and
-Cloudflare's test download (`speed.cloudflare.com/__down`) names it in a header,
+verdict (`"GL"`), and Cloudflare's test download (`speed.cloudflare.com/__down`) names it in a header,
 `cf-meta-ip`. A Psiphon server's own address is usually not its exit's,
 so the exit is the only name a tunnel has. One bad tunnel fails the check. The journal gets
 one line per tunnel — `exit 172.234.176.190; 2 of 2 tunnels seen` — and `status` shows the

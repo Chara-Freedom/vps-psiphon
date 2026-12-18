@@ -1424,11 +1424,9 @@ pool_check() {
           | tail -1 | grep -oE '[0-9]+' | head -1)"
   [[ "$want" =~ ^[0-9]+$ ]] && [ "$want" -ge 1 ] || want="$TUNNEL_POOL_SIZE"
   sr="$(docker logs "${NAME:-@P@}" 2>&1 | grep -oE '"serverRegion":"[A-Z]{2}"' | tail -1 | cut -d'"' -f4)"
-  # The address sits some 64 KB into the page, so its first 300 KB are read and the rest
-  # is cut off.
   for i in $(seq $(( 4 * TUNNEL_POOL_SIZE ))); do
     page="$(LC_ALL=C curl -s --max-time 25 "${S[@]}" -H 'Accept-Language: en-US' \
-            https://www.youtube.com/ 2>/dev/null | head -c 300000 | tr -d '\0')"
+            https://www.youtube.com/ 2>/dev/null | tr -d '\0')"
     g="$(grep -aoE '"GL":"[A-Z]{2}"' <<<"$page" | head -1 | cut -d'"' -f4)"
     h="$(grep -aoE '"remoteHost":"[^"]+"' <<<"$page" | head -1 | cut -d'"' -f4)"
     [ -n "$g" ] && anygl=1
