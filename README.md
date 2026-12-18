@@ -493,9 +493,7 @@ New connections are dealt out across the tunnels, so it repeats its requests unt
 reached each of them: YouTube's page names the address it saw (`"remoteHost"`) beside its
 verdict (`"GL"`) — some 64 KB in, so the first 300 KB of the page are read — and
 Cloudflare's test download (`speed.cloudflare.com/__down`) names it in a header,
-`cf-meta-ip`. The rate floor applies to that download; through the same tunnels it read
-about a quarter higher than the single tunnel's download from Google, so for a pool the
-floor of 800 is that much milder. A Psiphon server's own address is usually not its exit's,
+`cf-meta-ip`. A Psiphon server's own address is usually not its exit's,
 so the exit is the only name a tunnel has. One bad tunnel fails the check. The journal gets
 one line per tunnel — `exit 172.234.176.190; 2 of 2 tunnels seen` — and `status` shows the
 client's count. `vps-psiphon update` keeps the setting; a fresh install without `--tunnel-pool`
@@ -564,8 +562,11 @@ a second failure in a row unless `--turbo` is on; the seventh applies only with
 5. **slow tunnel** — the exit answers, from the right country, and carries almost
    nothing. Psiphon picks its server once per tunnel, so a bad pick persists until
    something forces a reconnect, and both checks above stay green the whole time.
-   The rate is measured on part of a large file from Google's own download host
-   (`BULK_TEST_MB`, 4 MB by default), counted from its first byte on; below
+   The rate is measured on Cloudflare's speed test, `speed.cloudflare.com/__down`
+   (`BULK_TEST_MB`, 4 MB by default), counted from its first byte on. Until 2.0 it was
+   part of Chrome's installer from `dl.google.com`; through the same 15 tunnels, at rest
+   and under load, Cloudflare's test read about a quarter higher every time, at 17 MB/s
+   and at 90 alike, so the same floor is that much milder now; below
    `MIN_THROUGHPUT_KBPS` counts as a failure. The first byte is left out on purpose. A
    busy tunnel queues: a new request may wait seconds for its first byte while a
    download that is already flowing still runs fast — a page loads a little late, a

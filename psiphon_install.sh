@@ -853,8 +853,8 @@ DENY_REGIONS='$DENY_REGIONS'
 # trips it on the second check at 600 and at 1000 alike. Lower it only for a node whose
 # own history shows it cannot reach it.
 MIN_THROUGHPUT_KBPS=$MIN_THROUGHPUT
-# Size, MB, of the watchdog's throughput download — part of a large file on Google's own
-# download host. A busy tunnel queues: every first byte waits, seconds at times, while a
+# Size, MB, of the watchdog's throughput download — Cloudflare's speed test, which sends
+# exactly that many bytes and names the exit in a header. A busy tunnel queues: every first byte waits, seconds at times, while a
 # download that is already flowing still runs fast. A page smaller than one connection's
 # window arrives in a round trip or two and reads that wait as slowness; a download
 # larger than the window measures the rate itself. The wait is logged, not judged. 4 MB
@@ -1523,14 +1523,15 @@ else
   # A busy tunnel queues — every first byte may wait seconds — while a download already
   # flowing still runs fast; the page, smaller than one connection's window, arrives in
   # a round trip or two and would read that wait as slowness. If the download itself is
-  # unavailable, the page is judged, so an outage on Google's side cannot rotate forever.
+  # unavailable, the page is judged, so an outage on Cloudflare's side cannot rotate
+  # forever. Until 2.0 it was part of Chrome's installer from dl.google.com; through the
+  # same tunnels Cloudflare's test read about a quarter higher, at every speed alike.
   if [ -z "$reason" ] && [ "${BULK_TEST_MB:-0}" -gt 0 ]; then
     read -r bcode bgot bfirst btotal <<<"$(curl -s -o /dev/null --max-time 25 "${S[@]}" \
-      -r "0-$(( BULK_TEST_MB * 1048576 - 1 ))" \
       -w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}' \
-      https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb 2>/dev/null)"
+      "https://speed.cloudflare.com/__down?bytes=$(( BULK_TEST_MB * 1048576 ))" 2>/dev/null)"
     case "${bcode:-000}" in
-      200|206)
+      200)
         bkbps="$(awk -v s="${bgot:-0}" -v f="${bfirst:-0}" -v t="${btotal:-0}" \
                  'BEGIN { d = t - f; print ((d > 0 && s > 0) ? int(s / d / 1024) : 0) }')"
         bulk="download $(( ${bgot:-0} / 1024 )) KB at ${bkbps} KB/s after the first byte (${bfirst}s), page ${kbps} KB/s"
