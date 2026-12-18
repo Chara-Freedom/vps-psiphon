@@ -483,12 +483,22 @@ The price:
   address, and a session whose requests arrive from different addresses can get a
   captcha with no checkbox to pass. Separate instances, split by where the traffic
   comes from (previous section), never do this; a pool always does.
-- **The watchdog sees one tunnel per check** — whichever takes the probe's connection.
-  A bad tunnel (a denied country, a mismatch) is caught when a probe lands on it, and a
-  rotation restarts the whole pool, good tunnels included.
+- **A rotation restarts the whole pool**, good tunnels included. Cutting one tunnel's
+  connection would spare the others, but in 3 of 5 tries the client came straight back to
+  the same server: it keeps the servers it knows, and only a restart on an empty config
+  directory makes it draw new ones.
 
-With a pool, the watchdog adds the count to each reading — `tunnels 3/4` — and `status` shows
-it. `vps-psiphon update` keeps the setting; a fresh install without `--tunnel-pool`
+**How the watchdog judges a pool.** It judges every tunnel, each known by its exit address.
+New connections are dealt out across the tunnels, so it repeats its requests until it has
+reached each of them: YouTube's page names the address it saw (`"remoteHost"`) beside its
+verdict (`"GL"`) — some 64 KB in, so the first 300 KB of the page are read — and
+Cloudflare's test download (`speed.cloudflare.com/__down`) names it in a header,
+`cf-meta-ip`. The rate floor applies to that download; through the same tunnels it read
+about a quarter higher than the single tunnel's download from Google, so for a pool the
+floor of 800 is that much milder. A Psiphon server's own address is usually not its exit's,
+so the exit is the only name a tunnel has. One bad tunnel fails the check. The journal gets
+one line per tunnel — `exit 172.234.176.190; 2 of 2 tunnels seen` — and `status` shows the
+client's count. `vps-psiphon update` keeps the setting; a fresh install without `--tunnel-pool`
 returns to one tunnel.
 
 ## Managing it

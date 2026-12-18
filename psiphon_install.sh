@@ -118,8 +118,8 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
   --tunnel-pool N      with --socks: tunnels this instance keeps open at once, 1-32,
                        default 1 (Psiphon's TunnelPoolSize), all in one country. New
                        connections spread over them, which divides a heavy load; one
-                       user may then leave from several addresses at once, a check of
-                       the watchdog sees one tunnel, and a rotation restarts all.
+                       user may then leave from several addresses at once. The watchdog
+                       judges every tunnel; a rotation restarts them all.
   --impersonate-youtube
                        install curl-impersonate and let the watchdog open the page
                        of a current YouTube video with a browser's TLS handshake.
@@ -808,9 +808,9 @@ SOCKS_PORT=$SOCKS_PORT
 HTTP_PORT=$HTTP_PORT
 PUBLISH_HTTP=$PUBLISH_HTTP
 # Tunnels the client keeps open at once (Psiphon's TunnelPoolSize), 1-32, all in one
-# country. New connections spread over them, which divides a heavy load. The price: one
-# user leaves from several addresses at once, each check of the watchdog sees whichever
-# tunnel takes its connections, and a rotation restarts them all.
+# country. New connections spread over them, which divides a heavy load. The watchdog
+# judges the country and the rate of every tunnel by its exit address; a rotation restarts
+# them all. The price: one user leaves from several addresses at once.
 TUNNEL_POOL_SIZE=$TUNNEL_POOL"
 fi
 
@@ -1322,9 +1322,10 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 # passes, or reads slow for the first time, ends the run, and the timer counts its five
 # minutes from there: a slow tunnel gets its second check five minutes after its first.
 # With --turbo a slow reading rotates again too, so only a tunnel that passes ends the run.
-# With a pool (TUNNEL_POOL_SIZE > 1) every probe rides whichever tunnel takes its
-# connection: a bad tunnel is caught when a probe lands on it, SOCKS is dead only when
-# every tunnel is, and a rotation restarts the whole pool.
+# With a pool (TUNNEL_POOL_SIZE > 1) the country and the rate are judged for every tunnel,
+# known by its exit: see pool_check. SOCKS is dead only when every tunnel is, the captcha
+# and Gemini checks ride whichever tunnel takes their connection, and a rotation restarts
+# the whole pool.
 set -uo pipefail
 . /etc/default/@P@
 LOG=/var/log/@P@-watchdog.log
@@ -1398,9 +1399,99 @@ for attempt in 1 2; do
   [ "$attempt" = 1 ] && sleep 15
 done
 
+# A pool (TUNNEL_POOL_SIZE > 1, the SOCKS5 only): every tunnel is judged on its own. New
+# connections are dealt out across the tunnels, so repeated requests reach each of them,
+# and two answers name the exit they came through: YouTube's page carries the address it
+# saw ("remoteHost") beside its verdict ("GL"), and Cloudflare's test download names it in
+# a header (cf-meta-ip). A Psiphon server's address is often not its exit's, so a tunnel is
+# known by its exit only. One bad tunnel fails the check; the rotation renews them all.
+# Returns 1, and the check goes on as for one tunnel, when the pages come without the
+# address or no download names its exit: a change on YouTube's or Cloudflare's side must
+# not read as a dead pool and rotate it again and again.
+declare -A PGL=() PKB=()
+pool_check() {
+  local want i page g h code size first total ip k n hf bad="" slow="" r anygl=0
+  declare -gA PGL=() PKB=()
+  want="$(docker logs "${NAME:-@P@}" 2>&1 | grep -oE '"count":[0-9]+\},"noticeType":"Tunnels"' \
+          | tail -1 | grep -oE '[0-9]+' | head -1)"
+  [[ "$want" =~ ^[0-9]+$ ]] && [ "$want" -ge 1 ] || want="$TUNNEL_POOL_SIZE"
+  sr="$(docker logs "${NAME:-@P@}" 2>&1 | grep -oE '"serverRegion":"[A-Z]{2}"' | tail -1 | cut -d'"' -f4)"
+  # The address sits some 64 KB into the page, so its first 300 KB are read and the rest
+  # is cut off.
+  for i in $(seq $(( 4 * TUNNEL_POOL_SIZE ))); do
+    page="$(LC_ALL=C curl -s --max-time 25 "${S[@]}" -H 'Accept-Language: en-US' \
+            https://www.youtube.com/ 2>/dev/null | head -c 300000 | tr -d '\0')"
+    g="$(grep -aoE '"GL":"[A-Z]{2}"' <<<"$page" | head -1 | cut -d'"' -f4)"
+    h="$(grep -aoE '"remoteHost":"[^"]+"' <<<"$page" | head -1 | cut -d'"' -f4)"
+    [ -n "$g" ] && anygl=1
+    [ -n "$g" ] && [ -n "$h" ] && PGL[$h]="$g"
+    [ "${#PGL[@]}" -ge "$want" ] && break
+  done
+  if [ "${#PGL[@]}" = 0 ]; then
+    if [ "$anygl" = 1 ]; then
+      log "pool: YouTube's page named no exit; this check judges the pool as one tunnel"
+      return 1
+    fi
+    reason="stalled-tunnel (no YouTube page in $(( 4 * TUNNEL_POOL_SIZE )) tries while generate_204 answered)"
+    return 0
+  fi
+  [ "${#PGL[@]}" -lt "$want" ] && log "pool: ${#PGL[@]} of $want tunnels reached in $(( 4 * TUNNEL_POOL_SIZE )) tries; the rest wait for the next check"
+  # The rate of each exit: BULK_TEST_MB from Cloudflare, counted from the first byte on,
+  # as the single tunnel's download is.
+  if [ "${BULK_TEST_MB:-0}" -gt 0 ]; then
+    hf="$(mktemp)"
+    for i in $(seq $(( 4 * TUNNEL_POOL_SIZE ))); do
+      read -r code size first total <<<"$(curl -s -o /dev/null -D "$hf" --max-time 25 "${S[@]}" \
+        -w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}' \
+        "https://speed.cloudflare.com/__down?bytes=$(( BULK_TEST_MB * 1048576 ))" 2>/dev/null)"
+      ip="$(tr -d '\r' < "$hf" | sed -n 's/^[Cc][Ff]-[Mm][Ee][Tt][Aa]-[Ii][Pp]: *//p' | head -1)"
+      if [ "${code:-000}" = 200 ] && [ -n "$ip" ] && [ -z "${PKB[$ip]:-}" ]; then
+        PKB[$ip]="$(awk -v s="${size:-0}" -v f="${first:-0}" -v t="${total:-0}" \
+                    'BEGIN { d = t - f; print ((d > 0 && s > 0) ? int(s / d / 1024) : 0) }')"
+      fi
+      n=0; for k in "${!PGL[@]}"; do [ -n "${PKB[$k]:-}" ] && n=$((n + 1)); done
+      [ "$n" -ge "${#PGL[@]}" ] && break
+    done
+    rm -f "$hf"
+    if [ "${#PKB[@]}" = 0 ]; then
+      log "pool: no download named its exit; this check judges the pool as one tunnel"
+      declare -gA PGL=(); return 1
+    fi
+  fi
+  # Each exit on its own: what decides at once first, then the rate.
+  for k in "${!PGL[@]}"; do
+    g="${PGL[$k]}"; r=""
+    if [ "${SEEK_GL_RU:-0}" = 1 ]; then
+      [ "$g" = RU ] || r="not-gl-ru (Google sees $g at exit $k; this tunnel looks for RU)"
+    else
+      case " ${DENY_REGIONS:-} " in
+        *" $g "*) r="denied-country (Google sees $g at exit $k — sanctioned or Google-blocked)" ;;
+      esac
+      [ -z "$r" ] && [ -n "$sr" ] && [ "$g" != "$sr" ] && r="country-mismatch (Google sees $g at exit $k, the server is in $sr)"
+    fi
+    if [ -z "$r" ] && [ -n "${PKB[$k]:-}" ] && [ "${MIN_THROUGHPUT_KBPS:-0}" -gt 0 ] &&
+       [ "${PKB[$k]}" -lt "$MIN_THROUGHPUT_KBPS" ]; then
+      slow="slow-tunnel (${PKB[$k]} KB/s < ${MIN_THROUGHPUT_KBPS} KB/s floor at exit $k)"
+    fi
+    [ -n "$r" ] && [ -z "$bad" ] && bad="$r"
+    if [ -n "${PKB[$k]:-}" ]; then
+      log "throughput ${PKB[$k]} KB/s (country $g, server ${sr:-?}, exit $k; ${#PGL[@]} of $want tunnels seen)"
+    elif [ "${BULK_TEST_MB:-0}" -gt 0 ]; then
+      log "country $g, server ${sr:-?}, exit $k; ${#PGL[@]} of $want tunnels seen; its download did not come"
+    else
+      log "country $g, server ${sr:-?}, exit $k; ${#PGL[@]} of $want tunnels seen (no download: BULK_TEST_MB=0)"
+    fi
+  done
+  reason="${bad:-$slow}"
+  gl="$(printf '%s\n' "${PGL[@]}" | sort -u | paste -sd/)"
+  return 0
+}
+
 reason=""; gl=""; sr=""; kbps=""; bulk=""; tn=""; pooltag=""
 if [ "$alive" = 0 ]; then
   reason="$MODE-dead"
+elif [ "${MODE:-}" = socks ] && [ "${TUNNEL_POOL_SIZE:-1}" -gt 1 ] && pool_check; then
+  :
 else
   # One fetch serves the country verdict and the throughput.
   ytf="$(mktemp)"
@@ -1413,12 +1504,6 @@ else
   kbps=$(( ${spd%%.*} / 1024 ))
   # The server's own country, as Psiphon announced it for the current tunnel.
   sr="$(docker logs "${NAME:-@P@}" 2>&1 | grep -oE '"serverRegion":"[A-Z]{2}"' | tail -1 | cut -d'"' -f4)"
-  # With a pool, how many of its tunnels are up: the client announces the count.
-  if [ "${TUNNEL_POOL_SIZE:-1}" -gt 1 ]; then
-    tn="$(docker logs "${NAME:-@P@}" 2>&1 | grep -oE '"count":[0-9]+\},"noticeType":"Tunnels"' \
-          | tail -1 | grep -oE '[0-9]+' | head -1)"
-    pooltag=", tunnels ${tn:-?}/${TUNNEL_POOL_SIZE}"
-  fi
   if [ -n "$gl" ] && [ "${SEEK_GL_RU:-0}" = 1 ]; then
     # The one verdict wanted; the server's own country is never RU, so no mismatch rule.
     [ "$gl" = RU ] || reason="not-gl-ru (Google sees $gl; this tunnel looks for RU)"
@@ -1517,8 +1602,10 @@ fi
 [ -n "$kbps" ] && log "throughput ${kbps} KB/s (country ${gl:-?}, server ${sr:-?}${pooltag})${bulk:+; $bulk}${t204:+; generate_204 in ${t204}s}"
 
 if [ "$fails" -ge "${FAIL_THRESHOLD:-2}" ] || [ "$decisive" = 1 ]; then
-  old="$(curl -s --max-time 15 "${S[@]}" https://api.ipify.org 2>/dev/null || echo '?')"
-  log "rotating away from exit $old"
+  # The exits being left: in a pool every exit the check reached, one request reaches one.
+  if [ "${#PGL[@]}" -gt 0 ]; then old="$(printf '%s\n' "${!PGL[@]}" | sort | paste -sd' ')"
+  else old="$(curl -s --max-time 15 "${S[@]}" https://api.ipify.org 2>/dev/null || echo '?')"; fi
+  if [ "${#PGL[@]}" -gt 0 ]; then log "rotating away from exits $old"; else log "rotating away from exit $old"; fi
   moved="$(/usr/local/sbin/@P@-advance-region 2>/dev/null)"
   [ -n "$moved" ] && log "region $moved"
   # The client keeps the servers it knows in its config directory, and a plain restart
@@ -1545,7 +1632,10 @@ if [ "$fails" -ge "${FAIL_THRESHOLD:-2}" ] || [ "$decisive" = 1 ]; then
   # seconds would leave no "tunnel up" line at all. Five seconds change no verdict: on the
   # test box the first second read like 30 s later.
   sleep 5
-  new="$(curl -s --max-time 20 "${S[@]}" https://api.ipify.org 2>/dev/null || echo '?')"
+  if [ "${MODE:-}" = socks ] && [ "${TUNNEL_POOL_SIZE:-1}" -gt 1 ]; then
+    new="$(for i in $(seq $(( 3 * TUNNEL_POOL_SIZE ))); do curl -s --max-time 10 "${S[@]}" https://api.ipify.org 2>/dev/null; echo; done \
+           | grep . | sort -u | paste -sd' ')"; new="${new:-?}"
+  else new="$(curl -s --max-time 20 "${S[@]}" https://api.ipify.org 2>/dev/null || echo '?')"; fi
   log "rotated: $old -> $new"
   log_tunnels
   # Recorded against the old tunnel, so the check of the new one starts from zero.
