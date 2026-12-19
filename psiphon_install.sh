@@ -1869,10 +1869,17 @@ case "${1:-status}" in
     systemctl disable --now @P@-watchdog.timer @P@-watchdog.service \
                             @P@.service >/dev/null 2>&1
     docker rm -f "$NAME" >/dev/null 2>&1
-    # The packet path: its rules in both families, its table, its device.
+    # The packet path: its rules in both families, its table, its device. Each rule
+    # is deleted by its own selector, never by the preference alone: another tool's
+    # rule may sit on the same preference (ip gives a rule added without one the
+    # preference just below the lowest, which can be ours).
     if [ -n "$TUN_TABLE" ]; then
-      while ip rule del pref "$TUN_TABLE" 2>/dev/null; do :; done
-      while ip -6 rule del pref "$TUN_TABLE" 2>/dev/null; do :; done
+      while ip rule del from "$TUN_ADDR" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
+      while ip rule del oif "$TUN_DEV" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
+      if [ -n "$TUN_ADDR6" ]; then
+        while ip -6 rule del from "$TUN_ADDR6" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
+      fi
+      while ip -6 rule del oif "$TUN_DEV" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
       ip route flush table "$TUN_TABLE" 2>/dev/null
       ip -6 route flush table "$TUN_TABLE" 2>/dev/null
     fi
@@ -1909,8 +1916,16 @@ case "${1:-status}" in
     done
     docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$NAME" && left="$left container:$NAME"
     ip link show "$TUN_DEV" >/dev/null 2>&1 && left="$left device:$TUN_DEV"
-    [ -n "$TUN_TABLE" ] && [ -n "$(ip rule show pref "$TUN_TABLE" 2>/dev/null)" ] && left="$left rule:$TUN_TABLE"
-    [ -n "$TUN_TABLE" ] && [ -n "$(ip -6 rule show pref "$TUN_TABLE" 2>/dev/null)" ] && left="$left ipv6-rule:$TUN_TABLE"
+    # Only this instance's rules count: another tool's rule on the same preference
+    # is not ours to report.
+    if [ -n "$TUN_TABLE" ]; then
+      case "$(ip rule show pref "$TUN_TABLE" 2>/dev/null)" in
+        *"from $TUN_ADDR "*|*"oif $TUN_DEV "*) left="$left rule:$TUN_TABLE" ;;
+      esac
+      case "$(ip -6 rule show pref "$TUN_TABLE" 2>/dev/null)" in
+        *"from ${TUN_ADDR6:-none} "*|*"oif $TUN_DEV "*) left="$left ipv6-rule:$TUN_TABLE" ;;
+      esac
+    fi
     docker image inspect "$IMAGE" >/dev/null 2>&1 \
       && echo "note: image $IMAGE kept, something else on this host references it"
     [ -n "$left" ] && { echo "removed, but these remain:$left" >&2; exit 1; }
@@ -1973,8 +1988,11 @@ systemctl enable $P.service >/dev/null 2>&1
 # its table behind; they go once the client that holds the device is stopped.
 if [ "$MODE" = socks ] && ip link show "$TUN_DEV" >/dev/null 2>&1; then
   systemctl stop $P.service >/dev/null 2>&1 || true
-  while ip rule del pref "$TUN_TABLE" 2>/dev/null; do :; done
-  while ip -6 rule del pref "$TUN_TABLE" 2>/dev/null; do :; done
+  # By selector, not by preference alone: see the uninstall in the CLI.
+  while ip rule del from "$TUN_ADDR" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
+  while ip rule del oif "$TUN_DEV" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
+  while ip -6 rule del from "$TUN_ADDR6" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
+  while ip -6 rule del oif "$TUN_DEV" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
   ip route flush table "$TUN_TABLE" 2>/dev/null || true
   ip -6 route flush table "$TUN_TABLE" 2>/dev/null || true
   ip tuntap del dev "$TUN_DEV" mode tun 2>/dev/null || true
