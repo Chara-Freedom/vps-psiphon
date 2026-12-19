@@ -21,7 +21,8 @@
 #   /etc/default/vps-psiphon                    parameters
 #   /usr/local/sbin/vps-psiphon-run             container launcher (systemd ExecStart);
 #                                               without --socks brings up the tun device
-#                                               vps-psiphon, 10.9.N.2, and its rule
+#                                               vps-psiphon, 10.9.N.2 and fd00:10:9:N::2,
+#                                               and its rules
 #   /usr/local/sbin/vps-psiphon-watchdog        liveness + burned-exit detector
 #   /usr/local/sbin/vps-psiphon-gemini-check    asks Gemini itself whether it serves the exit
 #   /usr/local/sbin/vps-psiphon-youtube-check   with --impersonate-youtube: asks YouTube
@@ -36,11 +37,11 @@
 #   /var/lib/vps-psiphon-watchdog.state         watchdog counters
 #   /var/lib/vps-psiphon-watchdog.seen          the last tunnel the watchdog logged
 #
-# `vps-psiphon uninstall` removes all of those, the tun device and its rule, the
+# `vps-psiphon uninstall` removes all of those, the tun device and its rules, the
 # container, the image and itself.
 set -euo pipefail
 
-VERSION=2.1
+VERSION=2.2
 IMAGE="${IMAGE:-swarupsengupta2007/psiphon:latest}"
 INSTANCE=1
 # The one path of this instance, packet or socks. Empty until it is settled below: from
@@ -234,14 +235,17 @@ ENVF="/etc/default/$P"
 SOCKS_PORT="${SOCKS_PORT:-$((1079 + INSTANCE))}"
 HTTP_PORT="${HTTP_PORT:-$((8079 + INSTANCE))}"
 if [ "$INSTANCE" = 1 ]; then OUT_TAG=psiphon-out; else OUT_TAG="psiphon-out-$INSTANCE"; fi
-# The packet path (not with --socks): a tun device named after the instance, an address on it, and a rule
-# that sends whatever leaves from that address into it — xray binds its outbound there.
-# Nothing else is routed into the device: Psiphon's server takes the client's address
-# from the first packet of a session and sends every reply there, so one packet with
-# another source address arriving first (the client's own dials, once a default route
-# pointed into the device in a test) killed the path for the whole session.
+# The packet path (not with --socks): a tun device named after the instance, an IPv4 and an
+# IPv6 address on it, and rules that send into it whatever xray binds to the device, and
+# whatever leaves from those addresses. The route's source is the device's address, so
+# bound traffic leaves from it. Nothing else is routed into the device: Psiphon's server
+# takes the client's address from the first packet of a session and sends every reply
+# there, so one packet with another source address arriving first (the client's own dials,
+# once a default route pointed into the device in a test) killed the path for the whole
+# session. The two families do not disturb each other (measured 2026-12-19: either first).
 TUN_DEV="$P"
 TUN_ADDR="10.9.$INSTANCE.2"
+TUN_ADDR6="fd00:10:9:$INSTANCE::2"
 TUN_TABLE=$((5100 + INSTANCE))
 if [ "$INSTANCE" = 1 ]; then TUN_TAG=psiphon-tun; else TUN_TAG="psiphon-tun-$INSTANCE"; fi
 
@@ -289,7 +293,8 @@ $run --packet
 
 It prints a new outbound. Put it in place of the one with "protocol": "socks": until you
 do, xray carries nothing through this tunnel. If your outbound already has
-"sendThrough": "$TUN_ADDR", you are on the packet path, and nothing changes in xray.
+"sendThrough": "$TUN_ADDR", you are on the packet path and it keeps working, over IPv4
+alone; the outbound printed, with "interface": "$TUN_DEV", carries IPv6 as well.
 
 Both keep every other setting. Connections open through the SOCKS5 right now: ${open:-?}
 T
@@ -363,11 +368,14 @@ if [ "$MODE" = packet ]; then
     die "kernel $KV: the packet path needs Linux 5.7 or newer — the client, running unprivileged, binds its dials to the public interface.
        On this kernel the SOCKS5 still works: --socks"
   fi
-  # The packet path's address must be free on this host, or the rule routes someone
+  # The packet path's addresses must be free on this host, or the rules route someone
   # else's traffic into the tunnel.
   TUN_CLASH="$(ip -o -4 addr show 2>/dev/null \
                | awk -v a="10.9.$INSTANCE." -v d="$TUN_DEV" 'index($4, a) == 1 && $2 != d {print $2; exit}')"
   [ -z "$TUN_CLASH" ] || die "10.9.$INSTANCE.0/24 is already in use on $TUN_CLASH; the packet path of instance $INSTANCE needs $TUN_ADDR"
+  TUN_CLASH="$(ip -o -6 addr show 2>/dev/null \
+               | awk -v a="fd00:10:9:$INSTANCE::" -v d="$TUN_DEV" 'index($4, a) == 1 && $2 != d {print $2; exit}')"
+  [ -z "$TUN_CLASH" ] || die "fd00:10:9:$INSTANCE::/64 is already in use on $TUN_CLASH; the packet path of instance $INSTANCE needs $TUN_ADDR6"
 fi
 
 # ------------------------------------------------------------- bind address --
@@ -564,7 +572,7 @@ if [ "$MODE" = socks ] && [ "$PUBLISH_HTTP" = 1 ]; then
 fi
 
 # The packet path needs xray on host networking: it binds its connections to the tun
-# device's address, which exists only in the host's namespace. With --socks, 127.0.0.1 in
+# device, which exists only in the host's namespace. With --socks, 127.0.0.1 in
 # the outbound means "this container" unless xray runs on host networking.
 XRAY_UNREACHED=0
 XRAY_CT="$(docker ps --format '{{.Names}}' | grep -iE 'remnanode|xray' | head -1 || true)"
@@ -575,7 +583,7 @@ if [ -n "$XRAY_CT" ]; then
       XRAY_UNREACHED=1
       echo
       echo "  !! container '$XRAY_CT' runs with NetworkMode=$NETMODE, not host."
-      echo "     The packet path ($TUN_ADDR) will NOT work from it: that address exists"
+      echo "     The packet path ($TUN_DEV) will NOT work from it: that device exists"
       echo "     only on the host. Put that container on the host's network, or install"
       echo "     with --socks: the SOCKS5 is reachable from it."
       echo
@@ -604,7 +612,7 @@ if [ -z "$DEVICE_REGION" ]; then
 fi
 
 if [ "$MODE" = packet ]; then
-  PATH_DESC="packet=$TUN_DEV $TUN_ADDR"
+  PATH_DESC="packet=$TUN_DEV $TUN_ADDR $TUN_ADDR6"
 else
   if [ "$PUBLISH_HTTP" = 1 ]; then HTTP_DESC="$BIND:$HTTP_PORT"; else HTTP_DESC="off"; fi
   PATH_DESC="socks=$BIND:$SOCKS_PORT  http=$HTTP_DESC"
@@ -793,12 +801,13 @@ fi
 
 # The settings of the one path this instance has: nothing is written that nothing reads.
 if [ "$MODE" = packet ]; then
-  PATH_ENV="# The packet path: xray binds its outbound to TUN_ADDR, and whatever leaves from that
-# address goes into the tun device TUN_DEV, by a rule that points at the routing table
+  PATH_ENV="# The packet path: whatever xray binds to the tun device TUN_DEV, and whatever leaves from
+# TUN_ADDR or TUN_ADDR6, goes into that device, by rules that point at the routing table
 # TUN_TABLE. Derived from the instance number.
 MODE=packet
 TUN_DEV=$TUN_DEV
 TUN_ADDR=$TUN_ADDR
+TUN_ADDR6=$TUN_ADDR6
 TUN_TABLE=$TUN_TABLE"
 else
   PATH_ENV="# The SOCKS5, and an HTTP proxy beside it unless PUBLISH_HTTP is 0.
@@ -908,14 +917,42 @@ LISTEN=""
 if [ "$MODE" = packet ]; then
   # The packet path. The device is persistent and owned by the client's user, so the client
   # opens it unprivileged and it outlives a restart: a rotation changes the tunnel behind
-  # it, not the address xray binds to. Only traffic leaving from that address is routed
-  # into it — never a default route, see TUN_DEV in the installer. Idempotent: after a
-  # reboot it is built again, on every other start it is already there.
+  # it, not the device xray binds its connections to. xray binds them to the device itself
+  # (sockopt.interface), so they can leave through nothing else: without the device they
+  # fail (No such device), and an IPv6 connection without a route here fails too (Network
+  # is unreachable) — never through the host's own route. A mark or a source address
+  # would fall through to the main table and leave from the host's address whenever the
+  # rule is missing: after a reboot until this runs, after an uninstall (measured
+  # 2026-12-19). Only traffic bound to the device or leaving from its addresses is routed
+  # into it — never a default route, see TUN_DEV in the installer. The rule by source
+  # address serves an outbound from 2.1 that binds to TUN_ADDR, and the replies pass the
+  # reverse-path check by it. Idempotent: after a reboot it is built again, on every other
+  # start it is already there.
   ip link show "$TUN_DEV" >/dev/null 2>&1 || ip tuntap add dev "$TUN_DEV" mode tun user 1000 group 1000
   ip addr replace "$TUN_ADDR/30" dev "$TUN_DEV"
   ip link set "$TUN_DEV" up
-  ip rule show pref "$TUN_TABLE" | grep -q . || ip rule add from "$TUN_ADDR" lookup "$TUN_TABLE" pref "$TUN_TABLE"
-  ip route replace default dev "$TUN_DEV" table "$TUN_TABLE"
+  # rule <-4|-6> <selector> <value>: adds the rule unless the table's preference has it.
+  # Read whole first: a rule added twice is not an error to ip.
+  rule() {
+    local have
+    have="$(ip "$1" rule show pref "$TUN_TABLE")"
+    case "$have" in *"$2 $3 "*) ;; *) ip "$1" rule add "$2" "$3" lookup "$TUN_TABLE" pref "$TUN_TABLE" ;; esac
+  }
+  rule -4 from "$TUN_ADDR"
+  rule -4 oif "$TUN_DEV"
+  ip route replace default dev "$TUN_DEV" src "$TUN_ADDR" table "$TUN_TABLE"
+  # IPv6 rides the same tunnel: whether it gets out is up to the Psiphon server, as on the
+  # SOCKS5. nodad, so the address is usable at once rather than tentative for a second. On a
+  # host with IPv6 turned off on the device the path carries IPv4 only, and an IPv6
+  # connection bound to the device fails rather than leaving any other way.
+  if [ -n "${TUN_ADDR6:-}" ] && [ "$(cat "/proc/sys/net/ipv6/conf/$TUN_DEV/disable_ipv6" 2>/dev/null)" = 0 ]; then
+    ip -6 addr replace "$TUN_ADDR6/64" dev "$TUN_DEV" nodad
+    rule -6 from "$TUN_ADDR6"
+    rule -6 oif "$TUN_DEV"
+    ip -6 route replace default dev "$TUN_DEV" src "$TUN_ADDR6" table "$TUN_TABLE"
+  elif [ -n "${TUN_ADDR6:-}" ]; then
+    echo "@P@-run: IPv6 is off on $TUN_DEV, so the packet path carries IPv4 only" >&2
+  fi
   # The client's own dials leave through the public interface, bound to it.
   WAN="$(ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
   [ -n "$WAN" ] || { echo "@P@-run: no default IPv4 route, so no public interface to bind the client's dials to" >&2; exit 1; }
@@ -1677,6 +1714,7 @@ CONF_DIR="${CONF_DIR:-/opt/@P@/config}"
 MODE="${MODE:-packet}"
 TUN_DEV="${TUN_DEV:-@P@}"
 TUN_ADDR="${TUN_ADDR:-}"
+TUN_ADDR6="${TUN_ADDR6:-}"
 TUN_TABLE="${TUN_TABLE:-}"
 # The path xray uses.
 if [ "$MODE" = socks ]; then S=(--socks5-hostname "${BIND:-}:${SOCKS_PORT:-}"); else S=(-4 --interface "$TUN_ADDR"); fi
@@ -1699,7 +1737,12 @@ status() {
   if [ "$MODE" = socks ]; then
     echo "path      : SOCKS5, ${BIND}:${SOCKS_PORT}"
   else
-    echo "path      : packet, ${TUN_ADDR} on ${TUN_DEV}"
+    # The IPv6 address only if the device has it: on a host with IPv6 off it has not.
+    a6=""
+    [ -n "$TUN_ADDR6" ] && case "$(ip -6 addr show dev "$TUN_DEV" 2>/dev/null)" in
+      *"inet6 $TUN_ADDR6/"*) a6=" and $TUN_ADDR6" ;;
+    esac
+    echo "path      : packet, ${TUN_ADDR}${a6} on ${TUN_DEV}"
   fi
   echo "region    : ${EGRESS_REGION:-auto}   (requested)"
   [ -n "${REGION_POOL:-}" ] && echo "pool      : ${REGION_POOL}   (each rotation advances one step)"
@@ -1826,8 +1869,13 @@ case "${1:-status}" in
     systemctl disable --now @P@-watchdog.timer @P@-watchdog.service \
                             @P@.service >/dev/null 2>&1
     docker rm -f "$NAME" >/dev/null 2>&1
-    # The packet path: its rule, its table, its device.
-    [ -n "$TUN_TABLE" ] && { ip rule del pref "$TUN_TABLE" 2>/dev/null; ip route flush table "$TUN_TABLE" 2>/dev/null; }
+    # The packet path: its rules in both families, its table, its device.
+    if [ -n "$TUN_TABLE" ]; then
+      while ip rule del pref "$TUN_TABLE" 2>/dev/null; do :; done
+      while ip -6 rule del pref "$TUN_TABLE" 2>/dev/null; do :; done
+      ip route flush table "$TUN_TABLE" 2>/dev/null
+      ip -6 route flush table "$TUN_TABLE" 2>/dev/null
+    fi
     ip link show "$TUN_DEV" >/dev/null 2>&1 && ip tuntap del dev "$TUN_DEV" mode tun 2>/dev/null
     rm -f /etc/systemd/system/@P@.service \
           /etc/systemd/system/@P@-watchdog.service \
@@ -1861,7 +1909,8 @@ case "${1:-status}" in
     done
     docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$NAME" && left="$left container:$NAME"
     ip link show "$TUN_DEV" >/dev/null 2>&1 && left="$left device:$TUN_DEV"
-    [ -n "$TUN_TABLE" ] && ip rule show pref "$TUN_TABLE" 2>/dev/null | grep -q . && left="$left rule:$TUN_TABLE"
+    [ -n "$TUN_TABLE" ] && [ -n "$(ip rule show pref "$TUN_TABLE" 2>/dev/null)" ] && left="$left rule:$TUN_TABLE"
+    [ -n "$TUN_TABLE" ] && [ -n "$(ip -6 rule show pref "$TUN_TABLE" 2>/dev/null)" ] && left="$left ipv6-rule:$TUN_TABLE"
     docker image inspect "$IMAGE" >/dev/null 2>&1 \
       && echo "note: image $IMAGE kept, something else on this host references it"
     [ -n "$left" ] && { echo "removed, but these remain:$left" >&2; exit 1; }
@@ -1920,12 +1969,14 @@ systemctl enable $P.service >/dev/null 2>&1
 # keep running with the previous parameters. The restart brings a fresh tunnel, and the
 # watchdog does not carry the old one's failures over to it.
 #
-# An install that had the packet path and goes to --socks leaves the device, its rule and
+# An install that had the packet path and goes to --socks leaves the device, its rules and
 # its table behind; they go once the client that holds the device is stopped.
 if [ "$MODE" = socks ] && ip link show "$TUN_DEV" >/dev/null 2>&1; then
   systemctl stop $P.service >/dev/null 2>&1 || true
-  ip rule del pref "$TUN_TABLE" 2>/dev/null || true
+  while ip rule del pref "$TUN_TABLE" 2>/dev/null; do :; done
+  while ip -6 rule del pref "$TUN_TABLE" 2>/dev/null; do :; done
   ip route flush table "$TUN_TABLE" 2>/dev/null || true
+  ip -6 route flush table "$TUN_TABLE" 2>/dev/null || true
   ip tuntap del dev "$TUN_DEV" mode tun 2>/dev/null || true
 fi
 systemctl restart $P.service
@@ -1997,14 +2048,15 @@ if [ "$MODE" = packet ]; then
     {
       "tag": "$TUN_TAG",
       "protocol": "freedom",
-      "sendThrough": "$TUN_ADDR",
       "streamSettings": {
         "sockopt": {
-          "domainStrategy": "ForceIPv4"
+          "interface": "$TUN_DEV"
         }
       }
     }
 OUT
+  printf '    An outbound from 2.1 or older, with "sendThrough": "%s", still works, over IPv4\n' "$TUN_ADDR"
+  printf '    alone: it cannot reach an IPv6 address at all. This one carries both.\n'
 else
   say "xray outbound — the SOCKS5:"
   cat <<OUT

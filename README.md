@@ -151,6 +151,12 @@ settings all the same:
 bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh) --update --instance N
 ```
 
+### Updating to 2.2
+
+`update` gives the packet path an IPv6 address and its rules; nothing else changes. xray keeps
+working on the old outbound, over IPv4 only. To carry IPv6, put the outbound the installer
+prints in place of the old one — see [Outbound](#outbound).
+
 ### Updating to 2.0
 
 From 1.4 to 1.9 an instance ran both paths at once; before that it had the SOCKS5 alone. From
@@ -234,19 +240,37 @@ about three seconds from launch, rather than two minutes of nothing.
 {
   "tag": "psiphon-tun",
   "protocol": "freedom",
-  "sendThrough": "10.9.1.2",
   "streamSettings": {
     "sockopt": {
-      "domainStrategy": "ForceIPv4"
+      "interface": "vps-psiphon"
     }
   }
 }
 ```
 
-xray binds the connection to the tun device's address, and a routing rule on the host sends
-whatever leaves from that address into the tunnel. `ForceIPv4`, because the packet path
-carries IPv4 only. It needs xray on the host's network, since the tun address exists only
-there. A remnawave node runs that way; the installer warns if the xray container does not.
+xray binds the connection to the tun device itself, and the device's routing table sends it
+into the tunnel, IPv4 and IPv6 alike. Whether an IPv6 connection gets out is up to the
+Psiphon server, as on the SOCKS5: some servers have IPv6 and some have not (on 2026-12-19,
+2 of 6 US servers had). There is no `domainStrategy`: names are resolved by xray on the host,
+which picks the address family as it does for any other outbound.
+
+Bound to the device, a connection cannot leave any other way: without the device it fails
+(`No such device`), and an IPv6 connection with no route in the device's table fails too
+(`Network is unreachable`). It never falls back to the host's own address — which is what a
+mark or a source address does whenever the rule behind it is missing, after a reboot until
+the service has started or after an uninstall (measured on 2026-12-19: a marked connection
+with no rule left from the host's address).
+
+It needs xray on the host's network, since the device exists only there. A remnawave node
+runs that way; the installer warns if the xray container does not.
+
+An outbound from 2.0 or 2.1 — `"sendThrough": "10.9.1.2"` with `ForceIPv4` — keeps working,
+over IPv4 only. That limit was this outbound's, not the packet path's: bound to an IPv4
+address, xray cannot reach an IPv6 one, and `ForceIPv4` does not help, since it turns names
+into IPv4 addresses and does nothing to a connection that arrives with an address already. A
+client that resolves names itself and sends the IPv6 address got an instant failure. Psiphon's
+packet tunnel carries both families (`psiphon/common/tun`: "It supports tunneling both IPv4
+and IPv6"). Replace it with the block above.
 
 With `--socks`:
 
@@ -261,8 +285,8 @@ With `--socks`:
 }
 ```
 
-These are the first instance's. Instance N has the tag `psiphon-tun-N` and the address
-`10.9.N.2`; with `--socks`, the tag `psiphon-out-N` and the port `1080+N-1`, or the one given
+These are the first instance's. Instance N has the tag `psiphon-tun-N` and the device
+`vps-psiphon-N`, with the addresses `10.9.N.2` and `fd00:10:9:N::2`; with `--socks`, the tag `psiphon-out-N` and the port `1080+N-1`, or the one given
 with `--socks-port`. The SOCKS address is the docker0 gateway, usually `172.17.0.1` —
 `ip -4 addr show docker0` shows yours; with `--bind-loopback`, or on a host without docker0,
 it is `127.0.0.1`, and with `--bind`, the address given. The most precise source is the
@@ -296,6 +320,7 @@ Measured on 2026-12-01 through the same tunnels, when an instance still ran both
 | Request latency (`generate_204`) | 64–76 ms | 80–94 ms |
 | UDP | not supported | carried: DNS sent straight to `8.8.8.8` answered |
 | Name resolution | by Psiphon's server (`socks5-hostname`) | by xray on the host |
+| IPv6 | as the Psiphon server has it | as the Psiphon server has it (since 2.2; IPv4 only before) |
 | Needs | docker | also a tun device, xray on the host's network, Linux 5.7+ |
 
 **The idle cut.** Psiphon's servers close a port-forwarded connection on which no byte has
@@ -329,8 +354,9 @@ carried about 30 MB/s whatever the number of connections, at 512 KB and at 4 MB 
 countries have more to give than the US.
 
 **The first packet.** The server takes the client's address from the first packet of a
-session and sends every reply there. So nothing but traffic from the tun address is routed
-into the device — never a default route. In a test where a default route pointed into the
+session and sends every reply there. So nothing but traffic bound to the device or leaving
+from its addresses is routed into it — never a default route. The IPv4 and the IPv6 address
+do not disturb each other: either may come first (measured on 2026-12-19). In a test where a default route pointed into the
 device from the start, the client's own dials to other Psiphon servers leaked into it with
 another source address, and 7 of 8 new tunnels carried nothing back; with only traffic from
 the tun address routed in, 8 of 8 worked.
@@ -422,7 +448,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/ma
 
 Every name gets `-2`: the CLI is `vps-psiphon-2`, the units `vps-psiphon-2.service`
 and `vps-psiphon-2-watchdog.timer`, the parameters `/etc/default/vps-psiphon-2`. Its
-packet path is its own: the device `vps-psiphon-2`, the address `10.9.2.2`, routing table
+packet path is its own: the device `vps-psiphon-2`, the addresses `10.9.2.2` and `fd00:10:9:2::2`, routing table
 5102, outbound tag `psiphon-tun-2`. With `--socks` its ports default to `1080+N-1` and
 `8080+N-1` — 1081 and 8081 for the second — and a taken HTTP port moves as usual. The first instance keeps its plain names, so an
 existing install is not touched. Two instances share nothing but the image: each has
@@ -548,7 +574,7 @@ A second instance answers to `vps-psiphon-2`, with the same commands.
 | `/usr/local/sbin/vps-psiphon-youtube-check` | asks YouTube whether a browser on the exit is sent to its captcha; the watchdog runs it with `--impersonate-youtube` only |
 | `/usr/local/sbin/vps-psiphon` | CLI |
 | `vps-psiphon.service` | container under systemd, `Restart=always` |
-| `vps-psiphon` device, `10.9.1.2/30` | without `--socks`, the packet path: a tun device owned by the client's user, and a rule `from 10.9.1.2 lookup 5101` that routes into it |
+| `vps-psiphon` device, `10.9.1.2/30` and `fd00:10:9:1::2/64` | without `--socks`, the packet path: a tun device owned by the client's user, and rules `oif vps-psiphon` and `from <its address>` → table 5101, in IPv4 and IPv6, that route into it |
 | `vps-psiphon-watchdog.timer` | a check 5 minutes after the previous one ended |
 | `/opt/vps-psiphon/config` | Psiphon config (container volume) |
 | `/opt/vps-psiphon/curl-impersonate` | with `--impersonate-youtube` or `--impersonate-gemini` only: the latest curl-impersonate release, checked against its sha256 |
@@ -1492,7 +1518,7 @@ connection, and a meek tunnel can read slower to it than it is for users, who op
   itself, so a host firewall applies to its ports like to any other, and a
   `DOCKER-USER` rule written for an older install has nothing left to filter.
   `ss -tlnp | grep 1080` should show your `BIND` address, never `0.0.0.0` or `[::]`.
-- **Nothing but traffic from the tun address may be routed into the device.** Psiphon's
+- **Nothing but traffic bound to the device or from its addresses may be routed into it.** Psiphon's
   server takes the client's address from the first packet of a session and answers
   there; a packet with another source address arriving first leaves the packet path
   dead for that session — see [SOCKS and the packet path](#socks-and-the-packet-path).
@@ -1523,8 +1549,8 @@ connection, and a meek tunnel can read slower to it than it is for users, who op
 vps-psiphon uninstall
 ```
 
-Removes the units, the container, the image, the packet path (its device, rule and
-routing table), the config directory (with
+Removes the units, the container, the image, the packet path (its device, rules and
+routing table, IPv4 and IPv6), the config directory (with
 curl-impersonate, if it was installed), the watchdog log and state — and finally
 unlinks itself, so nothing is left to clean up by hand. It
 then checks the disk and, if anything survived, names it and exits non-zero.
