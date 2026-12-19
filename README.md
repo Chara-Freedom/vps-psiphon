@@ -351,12 +351,8 @@ users come in on:
   "listen": "127.0.0.1",
   "port": 10990,
   "protocol": "socks",
-  "settings": {
-    "udp": false
-  },
   "sniffing": {
     "enabled": true,
-    "routeOnly": false,
     "destOverride": [
       "http",
       "tls"

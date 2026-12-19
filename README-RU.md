@@ -349,12 +349,8 @@ IPv6, но тогда за немногих таких клиентов рота
   "listen": "127.0.0.1",
   "port": 10990,
   "protocol": "socks",
-  "settings": {
-    "udp": false
-  },
   "sniffing": {
     "enabled": true,
-    "routeOnly": false,
     "destOverride": [
       "http",
       "tls"
