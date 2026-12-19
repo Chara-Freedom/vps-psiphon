@@ -313,116 +313,6 @@ with the address and port it actually set.
 Routing rules are yours to decide. Through the SOCKS5 **do not send UDP** — the Psiphon
 local proxy does not support it (see Measurements).
 
-### A client that sends IPv6 addresses
-
-A client that resolves names itself — its own DNS, a TUN mode without fake DNS — sends xray an
-address rather than a name, and on a network with IPv6 that address is often IPv6. With
-sniffing `"routeOnly": true` on the inbound (it keeps chains through your node to a user's own
-server working) the sniffed name serves routing only, and the address stays the destination.
-Whether it gets out is then up to the Psiphon server: on an exit without IPv6 such a connection
-does not open on either path — the SOCKS5 refuses it at once, the packet path waits until it
-times out. Everything else of that client works, so it looks like one site that does not load.
-On 2026-12-19 IPv6 was missing on half the US exits behind a production lane (4 of 8) and on
-part of the European ones behind its SOCKS lanes.
-
-The cure is on the xray side, not in this script: give those connections a name again. A local
-inbound whose sniffing has no `routeOnly` puts the sniffed name in place of the address, and the
-lane reaches the destination by name — over IPv4 on the packet path (`ForceIPv4v6`), through the
-Psiphon server's own resolution on the SOCKS5. Only connections to Google's names with an IPv6
-address take the detour; everything else, the chains included, stays as it is. The script could
-keep a lane on exits with IPv6 instead, but then every user of the lane would pay in rotations
-for a few such clients.
-
-Measured on a test node, 2026-12-19, exits without IPv6, the client sending the IPv6 address
-with the name in the SNI:
-
-| | Through the lane as it is | With the detour |
-|---|---|---|
-| `www.google.com`, packet path | timeout (12 s), 3 of 3 exits | 204 in 0.37–0.38 s |
-| `gemini.google.com`, packet path | timeout (12 s), 3 of 3 exits | 200 in 1.3–1.8 s |
-| `www.youtube.com`, SOCKS5 | refused in 0.015–0.021 s | 204 in 0.03–0.05 s |
-
-On exits with IPv6 both ways work. The blocks, with `VLESS_IN` standing for the inbound your
-users come in on:
-
-```json
-{
-  "tag": "REENTRY",
-  "listen": "127.0.0.1",
-  "port": 10990,
-  "protocol": "socks",
-  "sniffing": {
-    "enabled": true,
-    "destOverride": [
-      "http",
-      "tls"
-    ]
-  }
-}
-```
-
-```json
-{
-  "tag": "TO_REENTRY",
-  "protocol": "socks",
-  "settings": {
-    "address": "127.0.0.1",
-    "port": 10990
-  }
-}
-```
-
-The outbound goes anywhere in the list but first. xray sends every connection that no rule
-matched to the first outbound, so with `TO_REENTRY` first such a connection goes through the
-detour, comes back through `REENTRY` still unmatched and goes round again: on a test node one
-request opened 12 693 connections in a second.
-
-The rules go before the ones that send Google to the lanes:
-
-```json
-[
-  {
-    "inboundTag": [
-      "VLESS_IN"
-    ],
-    "ip": [
-      "::/0"
-    ],
-    "domain": [
-      "domain:google.com",
-      "geosite:google-gemini",
-      "geosite:youtube"
-    ],
-    "outboundTag": "TO_REENTRY"
-  },
-  {
-    "inboundTag": [
-      "REENTRY"
-    ],
-    "domain": [
-      "domain:google.com",
-      "geosite:google-gemini"
-    ],
-    "outboundTag": "psiphon-tun"
-  },
-  {
-    "inboundTag": [
-      "REENTRY"
-    ],
-    "domain": [
-      "geosite:youtube"
-    ],
-    "outboundTag": "psiphon-out"
-  }
-]
-```
-
-After the detour a connection no longer carries what the instance-selecting rules look at (a
-`vlessRoute`, the inbound it came in on), so with several instances it goes to the ones named in
-the `REENTRY` rules — the detoured connections are few — or each instance gets a detour of its
-own. With `TO_REENTRY` not first there is no loop: after `REENTRY` the destination is a name,
-and the first rule matches only addresses.
-
 ### SOCKS and the packet path
 
 An instance has one of the two, and the packet path is the default. Both lead into the same
@@ -673,6 +563,120 @@ tunnel traffic, as many times as it takes to see every tunnel. Cut after the add
 cost a third less on average, anywhere from a tenth to a half; over 300 reads on 20 exits
 Google's verdict was the same however the page was read, and a third of a page was not
 worth a second way of reading it.
+
+### A client that sends IPv6 addresses
+
+An advanced setting: it is needed only if sniffing on the inbound your users come in on has
+`"routeOnly": true`. Without `routeOnly` xray itself puts the sniffed name in place of the
+address, and the lanes reach Google by name.
+
+A client that resolves names itself — its own DNS, a TUN mode without fake DNS — sends xray an
+address rather than a name, and on a network with IPv6 that address is often IPv6. With
+sniffing `"routeOnly": true` on the inbound (it keeps chains through your node to a user's own
+server working) the sniffed name serves routing only, and the address stays the destination.
+Whether it gets out is then up to the Psiphon server: on an exit without IPv6 such a connection
+does not open on either path — the SOCKS5 refuses it at once, the packet path waits until it
+times out. Everything else of that client works, so it looks like one site that does not load.
+On 2026-12-19 IPv6 was missing on half the US exits behind a production lane (4 of 8) and on
+part of the European ones behind its SOCKS lanes.
+
+The cure is on the xray side, not in this script: give those connections a name again. A local
+inbound whose sniffing has no `routeOnly` puts the sniffed name in place of the address, and the
+lane reaches the destination by name — over IPv4 on the packet path (`ForceIPv4v6`), through the
+Psiphon server's own resolution on the SOCKS5. Only connections to Google's names with an IPv6
+address take the detour; everything else, the chains included, stays as it is. The script could
+keep a lane on exits with IPv6 instead, but then every user of the lane would pay in rotations
+for a few such clients.
+
+Measured on a test node, 2026-12-19, exits without IPv6, the client sending the IPv6 address
+with the name in the SNI:
+
+| | Through the lane as it is | With the detour |
+|---|---|---|
+| `www.google.com`, packet path | timeout (12 s), 3 of 3 exits | 204 in 0.37–0.38 s |
+| `gemini.google.com`, packet path | timeout (12 s), 3 of 3 exits | 200 in 1.3–1.8 s |
+| `www.youtube.com`, SOCKS5 | refused in 0.015–0.021 s | 204 in 0.03–0.05 s |
+
+On exits with IPv6 both ways work. The blocks, with `VLESS_IN` standing for the inbound your
+users come in on:
+
+```json
+{
+  "tag": "REENTRY",
+  "listen": "127.0.0.1",
+  "port": 10990,
+  "protocol": "socks",
+  "sniffing": {
+    "enabled": true,
+    "destOverride": [
+      "http",
+      "tls"
+    ]
+  }
+}
+```
+
+```json
+{
+  "tag": "TO_REENTRY",
+  "protocol": "socks",
+  "settings": {
+    "address": "127.0.0.1",
+    "port": 10990
+  }
+}
+```
+
+The outbound goes anywhere in the list but first. xray sends every connection that no rule
+matched to the first outbound, so with `TO_REENTRY` first such a connection goes through the
+detour, comes back through `REENTRY` still unmatched and goes round again: on a test node one
+request opened 12 693 connections in a second.
+
+The rules go before the ones that send Google to the lanes:
+
+```json
+[
+  {
+    "inboundTag": [
+      "VLESS_IN"
+    ],
+    "ip": [
+      "::/0"
+    ],
+    "domain": [
+      "domain:google.com",
+      "geosite:google-gemini",
+      "geosite:youtube"
+    ],
+    "outboundTag": "TO_REENTRY"
+  },
+  {
+    "inboundTag": [
+      "REENTRY"
+    ],
+    "domain": [
+      "domain:google.com",
+      "geosite:google-gemini"
+    ],
+    "outboundTag": "psiphon-tun"
+  },
+  {
+    "inboundTag": [
+      "REENTRY"
+    ],
+    "domain": [
+      "geosite:youtube"
+    ],
+    "outboundTag": "psiphon-out"
+  }
+]
+```
+
+After the detour a connection no longer carries what the instance-selecting rules look at (a
+`vlessRoute`, the inbound it came in on), so with several instances it goes to the ones named in
+the `REENTRY` rules — the detoured connections are few — or each instance gets a detour of its
+own. With `TO_REENTRY` not first there is no loop: after `REENTRY` the destination is a name,
+and the first rule matches only addresses.
 
 ## Managing it
 
