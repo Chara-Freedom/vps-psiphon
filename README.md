@@ -372,6 +372,11 @@ users come in on:
 }
 ```
 
+The outbound goes anywhere in the list but first. xray sends every connection that no rule
+matched to the first outbound, so with `TO_REENTRY` first such a connection goes through the
+detour, comes back through `REENTRY` still unmatched and goes round again: on a test node one
+request opened 12 693 connections in a second.
+
 The rules go before the ones that send Google to the lanes:
 
 ```json
@@ -415,8 +420,8 @@ The rules go before the ones that send Google to the lanes:
 After the detour a connection no longer carries what the instance-selecting rules look at (a
 `vlessRoute`, the inbound it came in on), so with several instances it goes to the ones named in
 the `REENTRY` rules — the detoured connections are few — or each instance gets a detour of its
-own. There is no loop: after `REENTRY` the destination is a name, and the first rule matches
-only addresses.
+own. With `TO_REENTRY` not first there is no loop: after `REENTRY` the destination is a name,
+and the first rule matches only addresses.
 
 ### SOCKS and the packet path
 
