@@ -268,7 +268,10 @@ An outbound from 2.0 or 2.1 — `"sendThrough": "10.9.1.2"` with `ForceIPv4` —
 over IPv4 only. That limit was this outbound's, not the packet path's: bound to an IPv4
 address, xray cannot reach an IPv6 one, and `ForceIPv4` does not help, since it turns names
 into IPv4 addresses and does nothing to a connection that arrives with an address already. A
-client that resolves names itself and sends the IPv6 address got an instant failure. Psiphon's
+client that resolves names itself and sends the IPv6 address got an instant failure. Sniffing
+with `"routeOnly": true` on the inbound makes that the usual case: the sniffed name serves
+routing only, and the outbound gets the address the client sent. Without `routeOnly` xray
+puts the sniffed name in place of the address, and `ForceIPv4` would act on it. Psiphon's
 packet tunnel carries both families (`psiphon/common/tun`: "It supports tunneling both IPv4
 and IPv6"). Replace it with the block above.
 
