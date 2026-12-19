@@ -2061,6 +2061,11 @@ echo
 /usr/local/sbin/$P status
 echo
 if [ "$MODE" = packet ]; then
+  # interface: bound to the device, a connection carries either family and fails rather
+  # than leaving from the host's address. ForceIPv4v6: a name with an A record goes over
+  # IPv4, one without over IPv6, and an address the client sent goes as it came. Without a
+  # strategy, on a host with an IPv6 default route, every new connection by name tried IPv6
+  # first and on an exit without IPv6 waited 0.3 s for the fallback (measured 2026-12-19).
   say "xray outbound — the packet path:"
   cat <<OUT
     {
@@ -2068,7 +2073,8 @@ if [ "$MODE" = packet ]; then
       "protocol": "freedom",
       "streamSettings": {
         "sockopt": {
-          "interface": "$TUN_DEV"
+          "interface": "$TUN_DEV",
+          "domainStrategy": "ForceIPv4v6"
         }
       }
     }

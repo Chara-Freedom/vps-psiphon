@@ -242,7 +242,8 @@ about three seconds from launch, rather than two minutes of nothing.
   "protocol": "freedom",
   "streamSettings": {
     "sockopt": {
-      "interface": "vps-psiphon"
+      "interface": "vps-psiphon",
+      "domainStrategy": "ForceIPv4v6"
     }
   }
 }
@@ -251,8 +252,21 @@ about three seconds from launch, rather than two minutes of nothing.
 xray binds the connection to the tun device itself, and the device's routing table sends it
 into the tunnel, IPv4 and IPv6 alike. Whether an IPv6 connection gets out is up to the
 Psiphon server, as on the SOCKS5: some servers have IPv6 and some have not (on 2026-12-19,
-2 of 6 US servers had). There is no `domainStrategy`: names are resolved by xray on the host,
-which picks the address family as it does for any other outbound.
+2 of 6 US servers on the bench had it, and 4 of 8 through a lane on a production host).
+
+`ForceIPv4v6` is about names only. xray resolves a name itself: one with an A record goes over
+IPv4, one without over IPv6, and a name xray cannot resolve gets no connection rather than
+being handed to the system. An address the client sent — a client that resolves names itself,
+under sniffing with `"routeOnly": true` — goes as it came, IPv6 included; that is what needs
+the device rather than an IPv4 source address. Why not leave the strategy out: on a host with
+an IPv6 default route the system dialer then tries IPv6 first for every name that has both
+records, and on an exit without IPv6 each new connection waits 0.3 s before it falls back to
+IPv4. Measured on 2026-12-19 through a lane on such a host, 8 tunnels, five requests each: on
+the 4 exits without IPv6, `generate_204` took 0.68–0.75 s with no strategy and 0.38–0.45 s with
+IPv4 first; on the 4 with IPv6 the two were the same, and with no strategy the names left over
+IPv6. IPv4 first also keeps names on the protocol the watchdog checks: it measures over IPv4,
+and Google judges the two protocols separately. vps-warp settled on the same strategy for the
+same reasons.
 
 Bound to the device, a connection cannot leave any other way: without the device it fails
 (`No such device`), and an IPv6 connection with no route in the device's table fails too
