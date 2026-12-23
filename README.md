@@ -1055,6 +1055,9 @@ vps-psiphon pool 'DE NL FR AT'                 # or set it later
 vps-psiphon pool ''                            # back to a single fixed country
 ```
 
+`vps-psiphon region SE` with SE outside the pool changes the country and leaves the pool as
+you set it: the next rotation moves to the pool's first entry, and the command says so.
+
 Keep the pool to countries near enough not to cost you the latency. Empty (the
 default) keeps rotations in `EGRESS_REGION`.
 

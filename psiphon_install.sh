@@ -1744,6 +1744,16 @@ TUN_TABLE="${TUN_TABLE:-}"
 # The path xray uses.
 if [ "$MODE" = socks ]; then S=(--socks5-hostname "${BIND:-}:${SOCKS_PORT:-}"); else S=(-4 --interface "$TUN_ADDR"); fi
 
+# The next rotation leaves a region that is not in the pool for the pool's first country.
+note_outside_pool() {
+  [ -n "${REGION_POOL:-}" ] || return 0
+  case " $REGION_POOL " in
+    *" ${EGRESS_REGION:-} "*) : ;;
+    *) echo "note      : current region ${EGRESS_REGION:-auto} is outside the pool;"
+       echo "            the next rotation moves to ${REGION_POOL%% *}" ;;
+  esac
+}
+
 # Starts the client on an empty config directory. The client keeps the servers it knows
 # there, and a plain restart kept bringing it back to the same server in the country;
 # emptied, the directory is seeded again by the launcher from /etc/default/@P@ — the
@@ -1846,11 +1856,7 @@ case "${1:-status}" in
     sed -i "s/^REGION_POOL=.*/REGION_POOL='$np'/" /etc/default/@P@
     if [ -n "$np" ]; then
       echo "pool      : $np"
-      case " $np " in
-        *" ${EGRESS_REGION:-} "*) : ;;
-        *) echo "note      : current region ${EGRESS_REGION:-auto} is outside the pool;"
-           echo "            the next rotation moves to ${np%% *}" ;;
-      esac
+      REGION_POOL="$np"; note_outside_pool
     else
       echo "pool cleared — rotations stay in ${EGRESS_REGION:-auto}"
     fi ;;
@@ -1859,6 +1865,7 @@ case "${1:-status}" in
     r="$2"; [ "$r" = auto ] && r=""
     sed -i "s/^EGRESS_REGION=.*/EGRESS_REGION=$r/" /etc/default/@P@
     EGRESS_REGION="$r"
+    note_outside_pool
     # Like a rotation, it starts the client on an empty config directory.
     fresh_start; sleep 45; status ;;
   speed)
