@@ -1367,6 +1367,7 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 # passes, or reads slow for the first time, ends the run, and the timer counts its five
 # minutes from there: a slow tunnel gets its second check five minutes after its first.
 # With --turbo a slow reading rotates again too, so only a tunnel that passes ends the run.
+# A new tunnel that did not name its exit is asked once, not twice — see the end.
 # With a pool (TUNNEL_POOL_SIZE > 1) the country and the rate are judged for every tunnel,
 # known by its exit: see pool_check. SOCKS is dead only when every tunnel is, the captcha
 # and Gemini checks ride whichever tunnel takes their connection, and a rotation restarts
@@ -1436,12 +1437,14 @@ started="$(docker inspect -f '{{.State.StartedAt}}' "${NAME:-@P@}" 2>/dev/null)"
 [ "$tunnel" = "$started" ] || fails=0
 
 alive=0; t204=""
-# Retry once, so a check racing a (re)start does not log a failure that never was.
-for attempt in 1 2; do
+# Retry once, so a check racing a (re)start does not log a failure that never was. Not for
+# a new tunnel of this watchdog's own rotation that has not answered already: "once".
+tries=2; [ "${1:-}" = once ] && tries=1
+for attempt in $(seq "$tries"); do
   r204="$(curl -s -o /dev/null --max-time 20 "${S[@]}" -w '%{http_code} %{time_total}' \
           https://www.gstatic.com/generate_204 2>/dev/null || true)"
   [ "${r204%% *}" = "204" ] && { alive=1; t204="${r204##* }"; break; }
-  [ "$attempt" = 1 ] && sleep 15
+  [ "$attempt" -lt "$tries" ] && sleep 15
 done
 
 # A pool (TUNNEL_POOL_SIZE > 1, the SOCKS5 only): every tunnel is judged on its own. New
@@ -1671,7 +1674,9 @@ fi
 
 if [ "$fails" -ge "${FAIL_THRESHOLD:-2}" ] || [ "$decisive" = 1 ]; then
   # The exits being left: in a pool every exit the check reached, one request reaches one.
+  # A dead tunnel names none, and asking it would only add to the time without one.
   if [ "${#PGL[@]}" -gt 0 ]; then old="$(printf '%s\n' "${!PGL[@]}" | sort | paste -sd' ')"
+  elif [ "$alive" = 0 ]; then old="?"
   else old="$(curl -s --max-time 15 "${S[@]}" https://api.ipify.org 2>/dev/null || echo '?')"; fi
   if [ "${#PGL[@]}" -gt 0 ]; then log "rotating away from exits $old"; else log "rotating away from exit $old"; fi
   moved="$(/usr/local/sbin/@P@-advance-region 2>/dev/null)"
@@ -1689,10 +1694,10 @@ if [ "$fails" -ge "${FAIL_THRESHOLD:-2}" ] || [ "$decisive" = 1 ]; then
   # The new exit is judged as soon as its tunnel answers — in its first seconds it reads
   # as it will later (trigger 5) — so a failure that rotates costs seconds, not five minutes.
   # It used to wait 45 s for the tunnel; that is the most it waits now.
-  deadline=$(( $(date +%s) + 45 ))
+  answered=0; deadline=$(( $(date +%s) + 45 ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
     [ "$(curl -s -o /dev/null --max-time 3 "${S[@]}" -w '%{http_code}' \
-          https://www.gstatic.com/generate_204 2>/dev/null)" = 204 ] && break
+          https://www.gstatic.com/generate_204 2>/dev/null)" = 204 ] && { answered=1; break; }
     sleep 1
   done
   # The client stores a tunnel's record — the one log_tunnels reads its protocol from —
@@ -1700,7 +1705,8 @@ if [ "$fails" -ge "${FAIL_THRESHOLD:-2}" ] || [ "$decisive" = 1 ]; then
   # seconds would leave no "tunnel up" line at all. Five seconds change no verdict: on the
   # test box the first second read like 30 s later.
   sleep 5
-  if [ "${MODE:-}" = socks ] && [ "${TUNNEL_POOL_SIZE:-1}" -gt 1 ]; then
+  if [ "$answered" = 0 ]; then new="?"
+  elif [ "${MODE:-}" = socks ] && [ "${TUNNEL_POOL_SIZE:-1}" -gt 1 ]; then
     new="$(for i in $(seq $(( 3 * TUNNEL_POOL_SIZE ))); do curl -s --max-time 10 "${S[@]}" https://api.ipify.org 2>/dev/null; echo; done \
            | grep . | sort -u | paste -sd' ')"; new="${new:-?}"
   else new="$(curl -s --max-time 20 "${S[@]}" https://api.ipify.org 2>/dev/null || echo '?')"; fi
@@ -1708,6 +1714,10 @@ if [ "$fails" -ge "${FAIL_THRESHOLD:-2}" ] || [ "$decisive" = 1 ]; then
   log_tunnels
   # Recorded against the old tunnel, so the check of the new one starts from zero.
   printf "fails=%s\ntunnel=%s\n" "$fails" "$started" > "$STATE"
+  # A new tunnel that did not name its exit is almost always dead: of 62 such in one host's
+  # journals 52 were, and the other 10 failed their check. It still gets a check — the
+  # address service itself can be down — but one request, without the pause and the repeat.
+  [ "$new" = "?" ] && exec "$0" once
   exec "$0"
 fi
 

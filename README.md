@@ -972,7 +972,11 @@ second check, about ten minutes in.
 
 Now the run that rotates waits for the new tunnel to answer — at most 45 s — then five
 seconds more, and checks it at once. A decisive failure rotates again, and the run goes on
-until a tunnel passes or reads slow for the first time. The timer counts its five minutes
+until a tunnel passes or reads slow for the first time. A new tunnel that comes up and does
+not name its exit is asked only once more, without the 15 s pause and the repeat an ordinary
+check gets: in one host's journals, 15 days and 1106 rotations, there were 62 such, 52 of
+them dead and the other 10 failing their first check, and a dead one cost a median of 74 s
+before the next rotation. The timer counts its five minutes
 from the end of that run, so a slow tunnel gets its second check five minutes after its
 first and is rotated in about five minutes instead of ten. A chain in the journal, with
 DE added to the deny-list by hand for one run to force it:
