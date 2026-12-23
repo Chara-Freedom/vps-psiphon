@@ -41,7 +41,7 @@
 # container, the image and itself.
 set -euo pipefail
 
-VERSION=2.2
+VERSION=2.3
 IMAGE="${IMAGE:-swarupsengupta2007/psiphon:latest}"
 INSTANCE=1
 # The one path of this instance, packet or socks. Empty until it is settled below: from
