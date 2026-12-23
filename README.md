@@ -96,7 +96,7 @@ keep — see [Updating to 2.0](#updating-to-20).
 | `--http-port N` | 8080+N-1 | with `--socks`: HTTP proxy port |
 | `--no-http` | — | with `--socks`: do not run the HTTP proxy at all |
 | `--deny-regions 'CC…'` | `RU BY IR SY CU KP CN VE` | countries the exit must never be in; checked first, in every mode. Empty disables it |
-| `--bulk-test-mb N` | 4 | size of the watchdog's throughput download, MB — about 35 GB a month at 4. `0` judges the YouTube page instead, at no extra traffic, for a host whose traffic is metered or scarce |
+| `--bulk-test-mb N` | 4 | size of the watchdog's throughput download, MB — about 35 GB a month at 4. `0` turns the check for a slow tunnel off, at no extra traffic, for a host whose traffic is metered or scarce; every other check stays |
 | `--tunnel-pool N` | 1 | with `--socks`: tunnels this instance keeps at once, 1-32 (Psiphon's `TunnelPoolSize`) — see A pool of tunnels in one instance |
 | `--impersonate-youtube` | off | install curl-impersonate and let the watchdog open the page of a current YouTube video with a browser's TLS handshake, so that Google's captcha on YouTube is seen and rotates at once; see The captcha on YouTube |
 | `--impersonate-gemini` | off | install curl-impersonate and send the Gemini check's page request and message with a browser's TLS handshake, so that a captcha Google shows browsers opening Gemini's page on the exit is seen and rotates at once — for a node whose Gemini leaves through the tunnel while `www.google.com` does not; see A captcha that cannot be solved. Until 1.5 this was `--impersonate`, and `--update` keeps a stored one as this |
@@ -122,7 +122,8 @@ path, any setting of the SOCKS5 — `--socks-port`, `--http-port`, `--no-http`, 
 `--http-port` with `--no-http`, the SOCKS5 and the HTTP proxy on one port,
 `--no-watchdog` together with any setting only the watchdog acts on —
 `--impersonate-youtube`, `--impersonate-gemini`, `--deny-regions`, `--bulk-test-mb`,
-`--seek-gl-ru`, `--turbo`: stored, nothing would act on them — and `--seek-gl-ru`
+`--seek-gl-ru`, `--turbo`: stored, nothing would act on them — `--turbo` together with
+`--bulk-test-mb 0`, where no tunnel is judged slow, and `--seek-gl-ru`
 together with `--impersonate-gemini` or a `--deny-regions` that names RU.
 
 ### Updating
@@ -758,8 +759,11 @@ a second failure in a row unless `--turbo` is on; the seventh applies only with
    4 MB is four windows of one connection: the download outlives several turns of its
    window, so a round trip stretched by a queue caps it as it would cap a video, and
    at the floor it still takes about five seconds. At 4 MB every five minutes it costs
-   about 35 GB a month; `--bulk-test-mb 0` returns to judging the page, at no extra
-   traffic. Every check logs its rate, which is what makes a gradual decline visible
+   about 35 GB a month; `--bulk-test-mb 0` turns this check off, at no extra traffic.
+   Up to 2.2 it judged the page instead, and the page is mostly wrong: in 146,591 checks
+   that measured both (28 September – 23 December 2026, five hosts) it read below the
+   floor 17,023 times, and in 78% of those the download of the same check was above it.
+   Every check logs its rate, which is what makes a gradual decline visible
    at all. A check reads, in one line of the journal:
 
    ```
@@ -1426,8 +1430,8 @@ is run as a command.
 
 | Setting | Effect |
 |---|---|
-| `MIN_THROUGHPUT_KBPS=800` | throughput floor in KB/s: the rate of the watchdog's download after its first byte, or of the YouTube page at `BULK_TEST_MB=0`. One value for every node; change it only for a node that genuinely cannot reach it. `0` disables the check |
-| `BULK_TEST_MB=4` | size of that download, MB; about 35 GB a month at 4. `0` judges the page instead, at no extra traffic |
+| `MIN_THROUGHPUT_KBPS=800` | throughput floor in KB/s: the rate of the watchdog's download after its first byte; not judged at `BULK_TEST_MB=0`. One value for every node; change it only for a node that genuinely cannot reach it. `0` disables the check |
+| `BULK_TEST_MB=4` | size of that download, MB; about 35 GB a month at 4. `0` turns the check for a slow tunnel off |
 | `FAIL_THRESHOLD=2` | slow checks in a row that rotate a slow tunnel; `--turbo` sets `1` |
 | `TUNNEL_POOL_SIZE=1` | with `--socks`: tunnels kept open at once, 1-32; applies from the next restart (`systemctl restart vps-psiphon`) |
 | `REGION_POOL='DE NL FR'` | countries each rotation advances through; empty pins rotations to `EGRESS_REGION` |

@@ -113,9 +113,9 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
                        every mode but --seek-gl-ru, before anything else. Empty
                        disables it.
   --bulk-test-mb N     size of the watchdog's throughput download, MB, default 4:
-                       about 35 GB a month through the tunnel. 0 judges the rate
-                       of the YouTube page instead, at no extra traffic — for a
-                       host with metered or scarce traffic.
+                       about 35 GB a month through the tunnel. 0 turns the check
+                       for a slow tunnel off, at no extra traffic — for a host with
+                       metered or scarce traffic. Every other check stays.
   --tunnel-pool N      with --socks: tunnels this instance keeps open at once, 1-32,
                        default 1 (Psiphon's TunnelPoolSize), all in one country. New
                        connections spread over them, which divides a heavy load; one
@@ -513,6 +513,11 @@ if [ "$WATCHDOG" = 0 ]; then
   [ -n "$WD_ONLY" ] && conflict "--no-watchdog ($(from "$WATCHDOG_SET")) with$WD_ONLY ($(from 1)): these are the
      watchdog's settings, and without it nothing acts on them. Leave out one side."
 fi
+# Turbo is about a slow tunnel only, and without the download no tunnel is judged slow.
+if [ -n "$BULK_TEST_MB" ] && [ "$BULK_TEST_MB" -eq 0 ] && [ "$FAIL_THRESHOLD" = 1 ]; then
+  conflict "--turbo with --bulk-test-mb 0 ($(from 1)): turbo rotates a slow tunnel sooner, and at 0 no tunnel
+     is judged slow. Leave out one of the two."
+fi
 # --seek-gl-ru keeps nothing but an exit Google places in Russia. Gemini refuses every
 # such exit, so impersonating it is pointless; and a deny-list naming RU denies the very
 # verdict searched for.
@@ -856,11 +861,12 @@ REGION_POOL='$REGION_POOL'
 # mode but SEEK_GL_RU=1, where nothing but RU passes. Empty disables it.
 DENY_REGIONS='$DENY_REGIONS'
 # Minimum throughput, KB/s; 0 disables. It judges the download below, counted from its
-# first byte on, or at BULK_TEST_MB=0 the YouTube page. One floor for every node: on the
-# page, 800 came from replaying three nodes' logged history through the window rule —
-# none would have rotated at 800, the slowest twice at 1000 — while a real collapse
-# trips it on the second check at 600 and at 1000 alike. Lower it only for a node whose
-# own history shows it cannot reach it.
+# first byte on; at BULK_TEST_MB=0 there is no download, and no rate is judged. One floor
+# for every node: on the YouTube page, judged before the download existed, 800 came from
+# replaying three nodes' logged history through the window rule — none would have rotated
+# at 800, the slowest twice at 1000 — while a real collapse trips it on the second check
+# at 600 and at 1000 alike. Lower it only for a node whose own history shows it cannot
+# reach it.
 MIN_THROUGHPUT_KBPS=$MIN_THROUGHPUT
 # Size, MB, of the watchdog's throughput download — Cloudflare's speed test, which sends
 # exactly that many bytes and names the exit in a header. A busy tunnel queues: every first byte waits, seconds at times, while a
@@ -869,8 +875,10 @@ MIN_THROUGHPUT_KBPS=$MIN_THROUGHPUT
 # larger than the window measures the rate itself. The wait is logged, not judged. 4 MB
 # is four windows: the flow outlives several turns of its window, so a round trip
 # stretched by a queue caps it as it would cap a video — and at the floor it still takes
-# about five seconds. About 35 GB a month at 4 MB every 5 minutes; 0 judges the YouTube
-# page instead, at no extra traffic — for a host whose traffic is metered or scarce.
+# about five seconds. About 35 GB a month at 4 MB every 5 minutes; 0 turns the check for
+# a slow tunnel off, at no extra traffic — for a host whose traffic is metered or scarce.
+# The page is no substitute: in 146591 checks that measured both, it read below the floor
+# 17023 times, and in 78% of those the download of the same check was above it.
 BULK_TEST_MB=$BULK_TEST_MB
 # 1: the watchdog opens the page of a current YouTube video with curl-impersonate,
 # installed in /opt/$P/curl-impersonate, so it carries a browser's TLS handshake, and
@@ -1333,7 +1341,9 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 #      answers: on a test box, 123 fresh tunnels downloaded as fast in their first
 #      second as 30 s later (median ratio 1.0), 15 of them 4 minutes later too (0.94).
 #      Measured on a download of BULK_TEST_MB after its first byte, so a queue in a
-#      busy tunnel is logged but not read as slowness; at 0, on the YouTube page.
+#      busy tunnel is logged but not read as slowness. At 0 it is not judged at all: the
+#      only rate left is the YouTube page's, and when that reads slow, it is wrong in 78%
+#      of cases.
 #   6. Gemini refuses    — asked at every check, like everything above, except with
 #      SEEK_GL_RU=1, where every exit kept is one Gemini refuses; Gemini keeps a
 #      geo-check of its own, and its answer about an exit can change while the tunnel
@@ -1576,8 +1586,10 @@ else
   # flowing still runs fast; the page, smaller than one connection's window, arrives in
   # a round trip or two and would read that wait as slowness. If the download itself is
   # unavailable, the page is judged, so an outage on Cloudflare's side cannot rotate
-  # forever. Until 2.0 it was part of Chrome's installer from dl.google.com; through the
-  # same tunnels Cloudflare's test read about a quarter higher, at every speed alike.
+  # forever — and there the page is mostly right: of 60 such tunnels it called slow, 51
+  # were slow, dead or without a download again at the next check. Until 2.0 the download
+  # was part of Chrome's installer from dl.google.com; through the same tunnels
+  # Cloudflare's test read about a quarter higher, at every speed alike.
   if [ -z "$reason" ] && [ "${BULK_TEST_MB:-0}" -gt 0 ]; then
     read -r bcode bgot bfirst btotal <<<"$(curl -s -o /dev/null --max-time 25 "${S[@]}" \
       -w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}' \
@@ -1591,9 +1603,12 @@ else
       *) bulk="download unavailable (HTTP ${bcode:-000}), the page judged" ;;
     esac
   fi
+  [ "${BULK_TEST_MB:-0}" -gt 0 ] || bulk="the page's rate, not judged (BULK_TEST_MB=0)"
   # A partial download still counts once it carries enough bytes for a rate to mean
-  # anything — a truncated fetch is itself a symptom.
-  if [ -z "$reason" ] && [ "${MIN_THROUGHPUT_KBPS:-0}" -gt 0 ] && [ "$got" -ge 50000 ]; then
+  # anything — a truncated fetch is itself a symptom. At BULK_TEST_MB=0 the page's rate
+  # would be the only one, and it reads a queue as slowness (trigger 5): not judged.
+  if [ -z "$reason" ] && [ "${BULK_TEST_MB:-0}" -gt 0 ] && [ "${MIN_THROUGHPUT_KBPS:-0}" -gt 0 ] &&
+     [ "$got" -ge 50000 ]; then
     if [ "$kbps" -lt "${MIN_THROUGHPUT_KBPS}" ]; then
       reason="slow-tunnel (${kbps} KB/s < ${MIN_THROUGHPUT_KBPS} KB/s floor)"
     fi
