@@ -126,6 +126,24 @@ path, any setting of the SOCKS5 — `--socks-port`, `--http-port`, `--no-http`, 
 `--bulk-test-mb 0`, where no tunnel is judged slow, and `--seek-gl-ru`
 together with `--impersonate-gemini` or a `--deny-regions` that names RU.
 
+### What it asks of the host
+
+This is a full tool, not one made for a host with a tight traffic limit. Users' traffic
+crosses the port twice, in from the tunnel and out to them, and the watchdog adds its own:
+about 50 GB a month for one tunnel, about 150 for a pool of two on a busy node. What to look
+at when choosing a host is its port, its processor and its memory:
+
+- **The port** carries every byte of the users' traffic both ways.
+- **The processor** decrypts it. On a test node with 4 virtual cores the client took 30% of
+  one core at 110 Mbit/s and 58% at 223 Mbit/s, about 21 core-seconds a gigabyte.
+- **The memory** was 32–37 MB at that load. With `--socks`, a connection whose reader stalls
+  adds up to 4 MB, see [The window per connection](#the-window-per-connection).
+
+Where traffic is limited all the same, there are settings for it: `--bulk-test-mb` makes the
+watchdog's download smaller or, at `0`, turns it off, one tunnel costs less than a pool, and
+`--no-watchdog` removes the checks altogether. The defaults keep to a reasonable amount; the
+script has no special tricks to shave it further.
+
 ### Updating
 
 ```bash
@@ -544,26 +562,28 @@ The price:
 **How the watchdog judges a pool.** It judges every tunnel, each known by its exit address.
 New connections are dealt out across the tunnels, so it repeats its requests until it has
 reached each of them: YouTube's page names the address it saw (`"remoteHost"`) beside its
-verdict (`"GL"`), and Cloudflare's test download (`speed.cloudflare.com/__down`) names it in
-a header, `cf-meta-ip`. A Psiphon server's own address is usually not its exit's, so the
+verdict (`"GL"`), and Cloudflare's test download (`speed.cloudflare.com/__down`) names it
+in a header, `cf-meta-ip`. A Psiphon server's own address is usually not its exit's, so the
 exit is the only name a tunnel has. One bad tunnel fails the check. A country that fails
-rotates the pool before anything is downloaded, and a download that comes through an exit
-measured already is cut as soon as its headers name the exit. The journal gets one line per
-tunnel — `exit 172.234.176.190; 2 of 2 tunnels seen` — and `status` shows the client's
-count. `vps-psiphon update` keeps the setting; a fresh install without `--tunnel-pool`
-returns to one tunnel.
+rotates the pool before anything is downloaded. The journal gets one line per tunnel —
+`exit 172.234.176.190; 2 of 2 tunnels seen` — and `status` shows the client's count.
+`vps-psiphon update` keeps the setting; a fresh install without `--tunnel-pool` returns to
+one tunnel.
 
 **What a pool costs in checks.** The client hands new connections to its tunnels in turn,
 and the users' own connections move that turn, so on a busy node the watchdog reaches a
-tunnel at random. Measured on a test node with the turn made random, 20 checks of a pool
-of two: 3.3 downloads a check on average, 2 at best and 8 at worst. A download cut at its
-headers still costs what was on its way by then — 1.06 MB, the SSH channel's 1 MB window —
-against 4.24 MB whole, so a check took 9.9 MB of tunnel traffic where whole downloads would
-have taken 14 MB, and one tunnel takes 4.2. YouTube's page is read whole, about 950 KB of
-tunnel traffic, as many times as it takes to see every tunnel. Cut after the address, it
-cost a third less on average, anywhere from a tenth to a half; over 300 reads on 20 exits
-Google's verdict was the same however the page was read, and a third of a page was not
-worth a second way of reading it.
+tunnel at random. Measured on a test node with the turn made random, 20 checks of a pool of
+two: 3.3 downloads a check on average, 2 at best and 8 at worst. Each is read whole, 4.24
+MB of tunnel traffic, so a check of a pool of two takes about 14 MB — about 120 GB a month
+— where one tunnel takes 4.2 MB, about 35 GB a month. From 2.1 to 2.3 a download through an
+exit measured already was cut at its headers. At the 4 MB window of 2.4 such a download
+cost anything from 0.4 to 3.7 MB, depending on what was on its way — about 11 MB a check
+instead of 14, and no limit to count on. One setting governs the traffic instead:
+`--bulk-test-mb` makes the download smaller or, at `0`, turns it off. YouTube's page is
+read whole, about 950 KB of tunnel traffic, as many times as it takes to see every tunnel.
+Cut after the address, it cost a third less on average, anywhere from a tenth to a half;
+over 300 reads on 20 exits Google's verdict was the same however the page was read, and a
+third of a page was not worth a second way of reading it.
 
 ### A client that sends IPv6 addresses
 
@@ -756,9 +776,9 @@ a second failure in a row unless `--turbo` is on; the seventh applies only with
    time `generate_204` took are still logged with every check, so a queue stays
    visible; it is just not judged. If the download itself cannot be fetched, the page
    is judged instead, so an outage on Google's side cannot rotate the tunnel forever.
-   4 MB is four windows of one connection: the download outlives several turns of its
-   window, so a round trip stretched by a queue caps it as it would cap a video, and
-   at the floor it still takes about five seconds. At 4 MB every five minutes it costs
+   4 MB is of the size a video player takes at a time — 0.3 to 5.5 MB, seen on busy
+   nodes — so the download is slow where a video would be, and at the floor it still
+   takes about five seconds. At 4 MB every five minutes it costs
    about 35 GB a month; `--bulk-test-mb 0` turns this check off, at no extra traffic.
    Up to 2.2 it judged the page instead, and the page is mostly wrong: in 146,591 checks
    that measured both (28 September – 23 December 2026, five hosts) it read below the
@@ -1460,12 +1480,12 @@ subscription is not needed to lift a limit that is not applied.
 | 8 streams aggregate | 196 Mbit/s on one German exit, 53 on another |
 | Upload, 4 streams | 62 Mbit/s |
 | TTFB to DE/NL | 0.12 s |
-| TTFB to SG | 0.8–1.1 s. One connection carried 1.6 Mbit/s at Psiphon's default window and 3.3–3.7 MB/s — about 28 Mbit/s — at the current 1 MB one, see [The window per connection](#the-window-per-connection) |
+| TTFB to SG | 0.8–1.1 s. One connection carried 1.6 Mbit/s at Psiphon's default window and 3.3–3.7 MB/s — about 28 Mbit/s — at the 1 MB one used up to 2.3, see [The window per connection](#the-window-per-connection) |
 | Reconnects | none across the whole run, exit IP never changed |
 | UDP | `UDP ASSOCIATE` → `REP=7 COMMAND NOT SUPPORTED`; `CONNECT` → `REP=0` |
 
 Exit region sets the ceiling of one connection, since that ceiling is the window over
-the round trip. Measured from Europe at the 1 MB window, one connection carried
+the round trip. Measured from Europe at the 1 MB window used up to 2.3, one connection carried
 25–31 MB/s through NL and FR exits, 5.6–9.5 MB/s through US exits and 3.3–3.7 MB/s
 through SG, each over a TCP tunnel: a far region costs speed, but at this window it no
 longer makes an exit unusable, as it did at 128 KB. Tunnels over UDP ran slower than
@@ -1497,7 +1517,8 @@ figure above. Psiphon keeps the window small on purpose: its client serves one p
 and a large window lets one bulk download queue ahead of everything else on the shared
 SSH connection.
 
-The launcher sets `SSHChannelWindowSize` to 32 (1 MB). Measured on a test box, exits in
+Since 2.4 the launcher sets `SSHChannelWindowSize` to 128 (4 MB), the largest value Psiphon
+accepts; up to 2.3 it was 32 (1 MB). The first measurement chose 1 MB: a test box, exits in
 DE, round trip held at ~30 ms, two runs per value on a different server each time (one
 broken server each at 128 KB and 2 MB left out):
 
@@ -1510,7 +1531,33 @@ broken server each at 128 KB and 2 MB left out):
 | 4 MB | 65–550 Mbit/s | 95 → 106, 108 → 250 ms |
 
 At 1 MB one connection got several times faster and nothing else waited longer; from
-2 MB a small request behind the downloads began to wait. It matters for whatever moves
+2 MB a small request behind the downloads began to wait. But eight downloads that never
+pause are not what a tunnel carries. On a busy node 232 connections were open and about
+three moved data at any moment: a YouTube player takes a piece of 0.3–5.5 MB at full speed
+and rests for several seconds. So on 25 December 2026 the two windows were compared again
+under simulated viewers who do the same, in one tunnel, with small requests beside them:
+
+| | Node in Europe, exits NL and FR | | Node in Tokyo, exits GB and NL | |
+|---|---|---|---|---|
+| Load | 134 and 230 Mbit/s | | 27–29 Mbit/s | |
+| **Window** | **1 MB** | **4 MB** | **1 MB** | **4 MB** |
+| One connection | 24–28 MB/s | 44–76 MB/s | 3.9–4.1 MB/s | 8.4–13.1 MB/s |
+| A 2.5 MB piece | 0.12–0.17 s | 0.07–0.14 s | 0.74–0.77 s | 0.30–0.50 s |
+| A 5.5 MB piece | 0.22–0.35 s | 0.11–0.23 s | 1.43–1.50 s | 0.50–0.59 s |
+| Small request beside them | 0.15–0.16 s | 0.15–0.16 s | 0.72–0.75 s | 0.68–0.75 s |
+
+Medians; four runs per window in Europe, all through one exit per country, and three and
+four from Tokyo, where one more run, on a server slow even when idle, is left out. The wait
+the first measurement saw does not appear, and a far exit gains the most, which is why 4 MB
+is the default. Where the tunnel itself is full, the window decides nothing: with more
+viewers than a tunnel from Tokyo could carry, one pair of runs favoured 4 MB and the other
+did not. Not measured: an evening peak on a live node.
+
+The price is memory. A connection whose reader stalls holds up to a window in the client:
+30 stalled connections took about 36 MB at 1 MB and about 140 MB at 4 MB. On a host with
+little memory and many users on slow links that is worth knowing.
+
+It matters for whatever moves
 a lot through one connection, and YouTube is the usual case: with QUIC unavailable a
 player typically takes video and audio from one host over one connection. 1080p at 60
 frames runs at roughly 5–9 Mbit/s, and the player keeps a margin above the bitrate it
@@ -1529,7 +1576,7 @@ had started to put first. The way there took several wrong turns. They are kept 
 because each looked right at the time and the measurements behind them still stand.
 
 1. **The window per connection** (August–September 2026). One connection was capped
-   at about 20 Mbit/s by Psiphon's 128 KB channel window; the launcher sets 1 MB — see
+   at about 20 Mbit/s by Psiphon's 128 KB channel window; the launcher raised it to 1 MB, and to 4 MB in 2.4 — see
    [The window per connection](#the-window-per-connection). Real and fixed, but it
    limits a connection, not a tunnel.
 2. **The page test** (September). The watchdog judged the YouTube page, which reads a
