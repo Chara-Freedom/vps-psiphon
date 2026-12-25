@@ -1461,16 +1461,6 @@ done
 # address or no download names its exit: a change on YouTube's or Cloudflare's side must
 # not read as a dead pool and rotate it again and again.
 declare -A PGL=() PKB=()
-# The body of a pool's download, read and thrown away. When the exit its headers name has
-# been measured already, the rest is not wanted: this returns at the body's first byte,
-# and curl stops at its next write. curl writes every header to its -D file as it comes.
-pool_sink() {
-  local ip
-  head -c 1 >/dev/null
-  ip="$(tr -d '\r' < "$1" | sed -n 's/^[Cc][Ff]-[Mm][Ee][Tt][Aa]-[Ii][Pp]: *//p' | head -1)"
-  [ -n "$ip" ] && [ -n "${PKB[$ip]:-}" ] && return 0
-  cat >/dev/null
-}
 pool_check() {
   local want i page g h code size first total ip k n hf bad="" slow="" r anygl=0
   declare -gA PGL=() PKB=()
@@ -1511,13 +1501,13 @@ pool_check() {
     [ -n "$r" ] && [ -z "$bad" ] && bad="$r"
   done
   # The rate of each exit: BULK_TEST_MB from Cloudflare, counted from the first byte on,
-  # as the single tunnel's download is. A download that comes through an exit measured
-  # already is cut as soon as its headers name the exit (pool_sink), so it costs only what
-  # was on its way by then.
+  # as the single tunnel's download is. One that comes through an exit measured already is
+  # read to its end like the rest. Cut at its headers, as in 2.1-2.3, it cost anything from
+  # 0.4 to 3.7 MB at this window, no limit to count on; BULK_TEST_MB is the setting for that.
   if [ -z "$bad" ] && [ "${BULK_TEST_MB:-0}" -gt 0 ]; then
     hf="$(mktemp)"
     for i in $(seq $(( 4 * TUNNEL_POOL_SIZE ))); do
-      read -r code size first total <<<"$(curl -s -o >(pool_sink "$hf") -D "$hf" --max-time 25 "${S[@]}" \
+      read -r code size first total <<<"$(curl -s -o /dev/null -D "$hf" --max-time 25 "${S[@]}" \
         -w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}' \
         "https://speed.cloudflare.com/__down?bytes=$(( BULK_TEST_MB * 1048576 ))" 2>/dev/null)"
       ip="$(tr -d '\r' < "$hf" | sed -n 's/^[Cc][Ff]-[Mm][Ee][Tt][Aa]-[Ii][Pp]: *//p' | head -1)"
