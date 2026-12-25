@@ -133,9 +133,13 @@ crosses the port twice, in from the tunnel and out to them, and the watchdog add
 about 50 GB a month for one tunnel, about 150 for a pool of two on a busy node. What to look
 at when choosing a host is its port, its processor and its memory:
 
-- **The port** carries every byte of the users' traffic both ways.
-- **The processor** decrypts it. On a test node with 4 virtual cores the client took 30% of
-  one core at 110 Mbit/s and 58% at 223 Mbit/s, about 21 core-seconds a gigabyte.
+- **The port.** What fills it is the users' traffic; the watchdog's share is small. Averaged
+  over time it takes about 0.02% of a 1 Gbit/s port for one tunnel and 0.05% for a pool of
+  two, or 0.2% and 0.5% of a 100 Mbit/s one. Its 4 MB download can fill the whole port, but
+  only for a moment: about 0.03 s at 1 Gbit/s, a third of a second at 100 Mbit/s.
+- **The processor** decrypts the users' traffic. On a test node with 4 virtual cores the
+  client took 30% of one core at 110 Mbit/s and 58% at 223 Mbit/s, about 21 core-seconds a
+  gigabyte.
 - **The memory** was 32–37 MB at that load. With `--socks`, a connection whose reader stalls
   adds up to 4 MB, see [The window per connection](#the-window-per-connection).
 
