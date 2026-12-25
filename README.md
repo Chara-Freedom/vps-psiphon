@@ -134,8 +134,8 @@ This is a full tool, not one made for a host with a tight traffic limit. Measure
 | | One tunnel | Pool of two |
 |---|---|---|
 | Of a 1 Gbit/s port | 0.02% | 0.03%, about 0.05% on a busy node |
-| Of 300 Mbit/s guaranteed on a shared port | 0.06% | 0.1%, about 0.15% on a busy node |
-| Of 100 Mbit/s guaranteed on a shared port | 0.2% | 0.3%, about 0.5% on a busy node |
+| Of a 300 Mbit/s port | 0.06% | 0.1%, about 0.15% on a busy node |
+| Of the 100 Mbit/s guaranteed on a shared 1 Gbit/s port | 0.2% | 0.3%, about 0.5% on a busy node |
 | Of one processor core | 0.25% | 0.5% |
 | Traffic in a month | about 55 GB | about 90 GB, about 150 GB on a busy node |
 
