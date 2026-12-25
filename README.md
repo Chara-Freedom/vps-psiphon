@@ -96,7 +96,7 @@ keep — see [Updating to 2.0](#updating-to-20).
 | `--http-port N` | 8080+N-1 | with `--socks`: HTTP proxy port |
 | `--no-http` | — | with `--socks`: do not run the HTTP proxy at all |
 | `--deny-regions 'CC…'` | `RU BY IR SY CU KP CN VE` | countries the exit must never be in; checked first, in every mode. Empty disables it |
-| `--bulk-test-mb N` | 4 | size of the watchdog's throughput download, MB — about 35 GB a month at 4. `0` turns the check for a slow tunnel off, at no extra traffic, for a host whose traffic is metered or scarce; every other check stays |
+| `--bulk-test-mb N` | 2 | size of the watchdog's throughput download, MB — about 18 GB a month at 2, see [The floor and the size of the download](#the-floor-and-the-size-of-the-download). `0` turns the check for a slow tunnel off, at no extra traffic, for a host whose traffic is metered or scarce; every other check stays |
 | `--tunnel-pool N` | 1 | with `--socks`: tunnels this instance keeps at once, 1-32 (Psiphon's `TunnelPoolSize`) — see A pool of tunnels in one instance |
 | `--impersonate-youtube` | off | install curl-impersonate and let the watchdog open the page of a current YouTube video with a browser's TLS handshake, so that Google's captcha on YouTube is seen and rotates at once; see The captcha on YouTube |
 | `--impersonate-gemini` | off | install curl-impersonate and send the Gemini check's page request and message with a browser's TLS handshake, so that a captcha Google shows browsers opening Gemini's page on the exit is seen and rotates at once — for a node whose Gemini leaves through the tunnel while `www.google.com` does not; see A captcha that cannot be solved. Until 1.5 this was `--impersonate`, and `--update` keeps a stored one as this |
@@ -133,16 +133,16 @@ This is a full tool, not one made for a host with a tight traffic limit. Measure
 
 | | One tunnel | Pool of two |
 |---|---|---|
-| Of a 1 Gbit/s port | 0.02% | 0.03%, about 0.05% on a busy node |
-| Of a 300 Mbit/s port | 0.06% | 0.1%, about 0.15% on a busy node |
-| Of the 100 Mbit/s guaranteed on a shared 1 Gbit/s port | 0.2% | 0.3%, about 0.5% on a busy node |
-| Of one processor core | 0.25% | 0.5% |
-| Traffic in a month | about 55 GB | about 90 GB, about 150 GB on a busy node |
+| Of a 1 Gbit/s port | 0.01% | 0.02%, about 0.03% on a busy node |
+| Of a 300 Mbit/s port | 0.04% | 0.07%, about 0.1% on a busy node |
+| Of the 100 Mbit/s guaranteed on a shared 1 Gbit/s port | 0.1% | 0.2%, about 0.3% on a busy node |
+| Of one processor core | 0.25% | 0.4% |
+| Traffic in a month | about 35 GB | about 65 GB, about 95 GB on a busy node |
 
-A check of one tunnel brought in 6.5–6.8 MB and took 0.75–0.8 s of processor time, one of a
-pool 11.3 MB and 1.6 s; on a busy node a pool takes more downloads, see "What a pool costs in
-checks". The 4 MB download itself is a short burst: on a test node it came at about 820 Mbit/s
-and lasted 0.04 s. It disturbed nothing there: with 12 of them in ten seconds instead of one
+A check of one tunnel brought in 4.3 MB and took 0.7 s of processor time, one of a pool
+7.2–7.7 MB and 1.0–1.2 s; on a busy node a pool takes more downloads, see "What a pool costs
+in checks". The download itself is a short burst: at 4 MB, twice the default, it came at about
+820 Mbit/s on a test node and lasted 0.04 s. It disturbed nothing there: with 12 of them in ten seconds instead of one
 in five minutes, pings sent 50 times a second kept their median and 95th percentile, and none
 of 2000 was lost.
 
@@ -185,6 +185,12 @@ settings all the same:
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh) --update --instance N
 ```
+
+### Updating to 2.5
+
+`update` keeps the settings with one exception: a stored `BULK_TEST_MB=4`, the default up
+to 2.4, becomes 2, see [The floor and the size of the
+download](#the-floor-and-the-size-of-the-download).
 
 ### Updating to 2.2
 
@@ -589,17 +595,17 @@ one tunnel.
 **What a pool costs in checks.** The client hands new connections to its tunnels in turn,
 and the users' own connections move that turn, so on a busy node the watchdog reaches a
 tunnel at random. Measured on a test node with the turn made random, 20 checks of a pool of
-two: 3.3 downloads a check on average, 2 at best and 8 at worst. Each is read whole, 4.24
-MB of tunnel traffic, so a check of a pool of two takes about 14 MB — about 120 GB a month
-— where one tunnel takes 4.2 MB, about 35 GB a month. From 2.1 to 2.3 a download through an
-exit measured already was cut at its headers. At the 4 MB window of 2.4 such a download
-cost anything from 0.4 to 3.7 MB, depending on what was on its way — about 11 MB a check
-instead of 14, and no limit to count on. One setting governs the traffic instead:
-`--bulk-test-mb` makes the download smaller or, at `0`, turns it off. YouTube's page is
-read whole, about 950 KB of tunnel traffic, as many times as it takes to see every tunnel.
-Cut after the address, it cost a third less on average, anywhere from a tenth to a half;
-over 300 reads on 20 exits Google's verdict was the same however the page was read, and a
-third of a page was not worth a second way of reading it.
+two: 3.3 downloads a check on average, 2 at best and 8 at worst. Each is read whole, 2.1 MB
+of tunnel traffic at the default size, so a pool of two takes about 7 MB of them a check —
+about 60 GB a month — where one tunnel takes 2.1 MB, about 18 GB a month. From 2.1 to 2.3 a
+download through an exit measured already was cut at its headers. At the 4 MB window of 2.4
+a 4 MB download cut so still cost anything from 0.4 to 3.7 MB, depending on what was on its
+way, no limit to count on. One setting governs the traffic instead: `--bulk-test-mb` makes
+the download smaller or, at `0`, turns it off. YouTube's page is read whole, about 950 KB
+of tunnel traffic, as many times as it takes to see every tunnel. Cut after the address, it
+cost a third less on average, anywhere from a tenth to a half; over 300 reads on 20 exits
+Google's verdict was the same however the page was read, and a third of a page was not
+worth a second way of reading it.
 
 ### A client that sends IPv6 addresses
 
@@ -779,7 +785,7 @@ a second failure in a row unless `--turbo` is on; the seventh applies only with
    nothing. Psiphon picks its server once per tunnel, so a bad pick persists until
    something forces a reconnect, and both checks above stay green the whole time.
    The rate is measured on Cloudflare's speed test, `speed.cloudflare.com/__down`
-   (`BULK_TEST_MB`, 4 MB by default), counted from its first byte on. Until 2.0 it was
+   (`BULK_TEST_MB`, 2 MB by default), counted from its first byte on. Until 2.0 it was
    part of Chrome's installer from `dl.google.com`; through the same 15 tunnels, at rest
    and under load, Cloudflare's test read about a quarter higher every time, at 17 MB/s
    and at 90 alike, so the same floor is that much milder now; below
@@ -787,15 +793,14 @@ a second failure in a row unless `--turbo` is on; the seventh applies only with
    busy tunnel queues: a new request may wait seconds for its first byte while a
    download that is already flowing still runs fast — a page loads a little late, a
    video keeps its quality. The YouTube page, which the country check fetches anyway,
-   is smaller than one connection's window and arrives in a round trip or two, so its
-   rate is mostly that wait: it reads a queue as slowness. The page's rate and the
+   is timed together with that wait, and at under 1 MB the wait outweighs the page
+   itself: it reads a queue as slowness. The page's rate and the
    time `generate_204` took are still logged with every check, so a queue stays
    visible; it is just not judged. If the download itself cannot be fetched, the page
    is judged instead, so an outage on Google's side cannot rotate the tunnel forever.
-   4 MB is of the size a video player takes at a time — 0.3 to 5.5 MB, seen on busy
-   nodes — so the download is slow where a video would be, and at the floor it still
-   takes about five seconds. At 4 MB every five minutes it costs
-   about 35 GB a month; `--bulk-test-mb 0` turns this check off, at no extra traffic.
+   Why it is this large, see
+   [The floor and the size of the download](#the-floor-and-the-size-of-the-download).
+   At 2 MB every five minutes it costs about 18 GB a month; `--bulk-test-mb 0` turns this check off, at no extra traffic.
    Up to 2.2 it judged the page instead, and the page is mostly wrong: in 146,591 checks
    that measured both (28 September – 23 December 2026, five hosts) it read below the
    floor 17,023 times, and in 78% of those the download of the same check was above it.
@@ -858,7 +863,7 @@ a second failure in a row unless `--turbo` is on; the seventh applies only with
    did. What made the old default of 100 useless was its distance from reality: a
    working tunnel reads in the thousands, so a fifteen-fold collapse passed for
    health. A new tunnel is judged from its first check, which after a rotation comes
-   five seconds after the tunnel answers — there is no ramp to wait out, see
+   five seconds after the tunnel answers — there is nothing to wait out, see
    [The first check of a new exit](#the-first-check-of-a-new-exit). An earlier version
    excused the first reading; across four
    nodes over five weeks, with checks then ten minutes apart, of 276 tunnels with a
@@ -979,7 +984,7 @@ checks once: a dead tunnel is seen about two and a half minutes after it dies on
 average. A run that rotates goes on to check the new tunnel at once, so a slow tunnel is
 rotated five minutes after its first failure. Each run fetches YouTube's front page through the
 tunnel, about 900 KB — some 8 GB a month — Gemini's page and one message, about 900 KB
-— some 8 GB — and the 4 MB download, about 35 GB a month (a pool takes more, see "What a
+— some 8 GB — and the 2 MB download, about 18 GB a month (a pool takes more, see "What a
 pool costs in checks"), which is noise next to the
 users' own Google traffic leaving through the same exit; the captcha probe was a
 different matter, an identical search query every time.
@@ -1027,23 +1032,79 @@ DE added to the deny-list by hand for one run to force it:
 08:22:43 throughput 95850 KB/s (country NL, server NL); download 4096 KB at 95850 KB/s …
 ```
 
-There is no ramp to wait out. On a test box on 2026-12-08, 123 fresh tunnels were read the
-moment they answered and again 30 s later, 15 of them also 4 minutes later. The exit
-address and Google's verdict were the same every time, 123 of 123 and 15 of 15; the
-captcha verdict never turned from a page to the captcha or back, only to and from
-inconclusive; and the download after its first byte ran at a median 1.0 of its
-first-second rate at 30 s and 0.94 at 4 minutes. That hour brought no slow tunnel at all —
-the box carried no load, and in-proxy tunnels, which gave most of the slow ones, have been
-off since 1.0 — so whether a slow first reading recovers was not measured; it is still
-given a second check. The five seconds are for the journal: the client stores a tunnel's
-record, the one the `tunnel up` line takes its protocol from, about a second after the
-tunnel answers, and a tunnel rejected sooner left no line at all.
+There is nothing to wait out: a new tunnel gains speed for a second or two, inside that
+first download, and does not grow faster later. On a test box on 2026-12-08, 123 fresh
+tunnels were read the moment they answered and again 30 s later, 15 of them also 4 minutes
+later. The exit address and Google's verdict were the same every time, 123 of 123 and 15 of
+15; the captcha verdict never turned from a page to the captcha or back, only to and from
+inconclusive; and the download after its first byte ran at a median 1.0 of its first-second
+rate at 30 s and 0.94 at 4 minutes. That hour brought no slow tunnel at all — the box
+carried no load, and in-proxy tunnels, which gave most of the slow ones, have been off
+since 1.0 — so whether a slow first reading recovers was not measured; it is still given a
+second check. The five seconds are for the journal: the client stores a tunnel's record,
+the one the `tunnel up` line takes its protocol from, about a second after the tunnel
+answers, and a tunnel rejected sooner left no line at all.
 
 A chain has no cap. Each rotation in it follows a decisive failure, as before; only the
 five minutes between them are gone. On a test box a tunnel came up 2–4 s after the
 rotation began and a check took about a second, and 108 rotations an hour for an hour did
 no harm. Where no tunnel answers at all, each step is spent on timeouts — a couple of
 minutes instead of five.
+
+### The floor and the size of the download
+
+Two settings in `/etc/default/vps-psiphon` decide what counts as slow:
+`MIN_THROUGHPUT_KBPS`, the floor, and `BULK_TEST_MB`, the size of the download the rate is
+measured on, 2 MB by default.
+
+| Floor | Made for |
+|---|---|
+| 800 KB/s = 6.6 Mbit/s, the default | steady 1080p |
+| 2000 KB/s = 16.4 Mbit/s, for example | steady 1440p |
+
+The figures are YouTube's own. [For
+watching](https://support.google.com/youtube/answer/78358) it asks for 5 Mbit/s at 1080p
+and names nothing for 1440p; [for
+uploads](https://support.google.com/youtube/answer/1722171) it recommends 16 Mbit/s at
+1440p, 24 at 60 frames a second. Watching takes less than that — at 1080p 5 against 8 — so
+a floor made from it has a margin. The floor may be any number: take the megabits you need
+and multiply them by 122 to get KB/s, 16 Mbit/s is 1953.
+
+Raise the floor only if YouTube in 1440p matters to you: Gemini gains nothing from it, and
+more tunnels are rotated. A small raise, or exits as near as Europe from Europe, asks for
+nothing else. If your exits are far away, like JP and SG from Europe, we recommend a larger
+download along with a much higher floor: 6 MB at 2000, for example, about 55 GB a month
+instead of 18. The next check reads the new values, no restart is needed.
+
+**Why a far exit needs the larger size.** A new tunnel gains speed for a second or two, the
+longer the farther its exit, and the watchdog judges it right after a rotation. A small
+download sees little but that start. On 2026-12-25, from a node in Europe, 41 new tunnels
+to JP and SG were read on their first download, some at every size and some not. All were
+sound, at 2.8–4.4 MB/s over 8 MB:
+
+| Size | Slowest reading | Below 800 KB/s | Below 2000 KB/s |
+|---|---|---|---|
+| 1 MB | 587 KB/s | 17 of 21 | 21 of 21 |
+| 2 MB | 1026 KB/s | none of 41 | 41 of 41 |
+| 4 MB | 1808 KB/s | none of 41 | 5 of 41 |
+| 5 MB | 1903 KB/s | none of 20 | 1 of 20 |
+| 6 MB | 2283 KB/s | none of 20 | none of 20 |
+| 8 MB | 2810 KB/s | none of 41 | none of 41 |
+
+Every reading below the floor here is a good tunnel taken for a slow one. [Turbo
+mode](#turbo-mode) rotates it at once; without it the next check, five minutes later, has
+to read slow as well. The larger the download, the fewer of them. Nearer exits did not need
+more than 2 MB: the slowest of 7 to the US read 2362 KB/s and the slowest of 5 in Europe
+6386. Tunnels that really are slow a small download catches as often as a large one: with
+more viewers than a tunnel to JP or SG could carry, 27 of 32 downloads were below 800 KB/s
+over their whole length, and 2 MB and 4 MB each caught 24 of them.
+
+Up to 2.4 the default was 4 MB, on the ground that the download had to be larger than one
+connection's window. That was reasoning, not a measurement, and it does not hold: 2 MB is
+half of the 4 MB window and judges the floor of 800 as well as 4 MB does. Two things do
+matter, and both are measured: the wait for the first byte, which is left out, and the start
+of a new tunnel, which the size has to outlast. `update` replaces a stored 4, the old
+default, with 2; any other size is kept.
 
 ### Turbo mode
 
@@ -1473,8 +1534,8 @@ is run as a command.
 
 | Setting | Effect |
 |---|---|
-| `MIN_THROUGHPUT_KBPS=800` | throughput floor in KB/s: the rate of the watchdog's download after its first byte; not judged at `BULK_TEST_MB=0`. One value for every node; change it only for a node that genuinely cannot reach it. `0` disables the check |
-| `BULK_TEST_MB=4` | size of that download, MB; about 35 GB a month at 4. `0` turns the check for a slow tunnel off |
+| `MIN_THROUGHPUT_KBPS=800` | throughput floor in KB/s: the rate of the watchdog's download after its first byte; not judged at `BULK_TEST_MB=0`. One value for every node; lower it only for a node that genuinely cannot reach it, raise it only for YouTube in 1440p, see [The floor and the size of the download](#the-floor-and-the-size-of-the-download). `0` disables the check |
+| `BULK_TEST_MB=2` | size of that download, MB; about 18 GB a month at 2. `0` turns the check for a slow tunnel off |
 | `FAIL_THRESHOLD=2` | slow checks in a row that rotate a slow tunnel; `--turbo` sets `1` |
 | `TUNNEL_POOL_SIZE=1` | with `--socks`: tunnels kept open at once, 1-32; applies from the next restart (`systemctl restart vps-psiphon`) |
 | `REGION_POOL='DE NL FR'` | countries each rotation advances through; empty pins rotations to `EGRESS_REGION` |
@@ -1580,8 +1641,7 @@ frames runs at roughly 5–9 Mbit/s, and the player keeps a margin above the bit
 picks, so it lands right at the default window's ceiling — ~20 Mbit/s at 30 ms, ~10 at
 60 ms — and drops quality on any slower server. 1440p and 4K sit above that ceiling
 outright. It changes nothing for Gemini, whose answers are small. The YouTube page the watchdog fetches rose only
-1.3–1.7x: it is smaller than the window, which is also why the watchdog now judges a
-larger download instead — see the slow-tunnel check.
+1.3–1.7x: it is smaller than the window.
 
 ### Bad tunnels: what they turned out to be
 
@@ -1596,7 +1656,7 @@ because each looked right at the time and the measurements behind them still sta
    [The window per connection](#the-window-per-connection). Real and fixed, but it
    limits a connection, not a tunnel.
 2. **The page test** (September). The watchdog judged the YouTube page, which reads a
-   queue as slowness; it judges a 4 MB download now — see the slow-tunnel check.
+   queue as slowness; it judges a download now, counted from its first byte — see the slow-tunnel check.
 3. **The number of tunnels** (October). Rotations piled up on two exit hosts, dozens a
    day. A pool of three tunnels in one instance (`--tunnel-pool`) ran for a week against
    a single tunnel on a twin host: rotations for a dead SOCKS fell from 11 to under 3 a
