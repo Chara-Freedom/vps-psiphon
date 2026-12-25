@@ -112,8 +112,8 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
                        separated. Default: RU BY IR SY CU KP CN VE. Checked in
                        every mode but --seek-gl-ru, before anything else. Empty
                        disables it.
-  --bulk-test-mb N     size of the watchdog's throughput download, MB, default 4:
-                       about 35 GB a month through the tunnel. 0 turns the check
+  --bulk-test-mb N     size of the watchdog's throughput download, MB, default 2:
+                       about 18 GB a month through the tunnel. 0 turns the check
                        for a slow tunnel off, at no extra traffic — for a host with
                        metered or scarce traffic. Every other check stays.
   --tunnel-pool N      with --socks: tunnels this instance keeps open at once, 1-32,
@@ -326,8 +326,8 @@ if [ "$UPDATE" = 1 ]; then
   # Set-or-not, not by value: a deliberately emptied deny-list stays empty.
   if grep -q '^DENY_REGIONS=' "$ENVF"; then DENY_REGIONS="$(stored DENY_REGIONS)"; DENY_STORED=1; fi
   BULK_TEST_MB="$(stored BULK_TEST_MB)"
-  # 8 was the default until it halved to 4; only a value set by hand is kept.
-  [ "$BULK_TEST_MB" = 8 ] && BULK_TEST_MB=""
+  # 8 and then 4 were the default before 2; only a value set by hand is kept.
+  case "$BULK_TEST_MB" in 4|8) BULK_TEST_MB="" ;; esac
   [ "$MODE" = socks ] && TUNNEL_POOL="$(stored TUNNEL_POOL_SIZE)"
   MIN_THROUGHPUT="$(stored MIN_THROUGHPUT_KBPS)"
   V="$(stored IMPERSONATE_YOUTUBE)"; [ -n "$V" ] && IMPERSONATE_YOUTUBE="$V"
@@ -750,7 +750,7 @@ chown -R 1000:1000 "$CONF_DIR"
 
 # What was not given — or, with --update, not stored — takes its default.
 [ "$DENY_REGIONS_SET" = 1 ] || [ "${DENY_STORED:-0}" = 1 ] || DENY_REGIONS="$DENY_REGIONS_DEFAULT"
-[ -n "$BULK_TEST_MB" ] || BULK_TEST_MB=4
+[ -n "$BULK_TEST_MB" ] || BULK_TEST_MB=2
 [ -n "$TUNNEL_POOL" ] || TUNNEL_POOL=1
 [ -n "$MIN_THROUGHPUT" ] || MIN_THROUGHPUT=800
 
@@ -866,17 +866,20 @@ DENY_REGIONS='$DENY_REGIONS'
 # replaying three nodes' logged history through the window rule — none would have rotated
 # at 800, the slowest twice at 1000 — while a real collapse trips it on the second check
 # at 600 and at 1000 alike. Lower it only for a node whose own history shows it cannot
-# reach it.
+# reach it. 800 KB/s is 6.6 Mbit/s, a steady 1080p. Raise it only for YouTube in 1440p,
+# to 2000, 16 Mbit/s, for example: more tunnels are rotated then. Through far exits,
+# like JP and SG from Europe, a much higher floor wants a larger BULK_TEST_MB, see the README.
 MIN_THROUGHPUT_KBPS=$MIN_THROUGHPUT
 # Size, MB, of the watchdog's throughput download — Cloudflare's speed test, which sends
-# exactly that many bytes and names the exit in a header. A busy tunnel queues: every
-# first byte waits, seconds at times, while a download that is already flowing still runs
-# fast. A page smaller than one connection's window arrives in a round trip or two and
-# reads that wait as slowness; a download counted from its first byte measures the rate
-# itself. The wait is logged, not judged. 4 MB is of the size a video player takes at a
-# time, 0.3 to 5.5 MB, so it is slow where a video would be — and at the floor it still
-# takes about five seconds. About 35 GB a month at 4 MB every 5 minutes; 0 turns the check
-# for a slow tunnel off, at no extra traffic — for a host whose traffic is metered or scarce.
+# exactly that many bytes and names the exit in a header. The rate counts from the first
+# byte: a busy tunnel queues, and every first byte waits, seconds at times, while a
+# download that is already flowing still runs fast. The wait is logged, not judged. The
+# size has to outlast the start: through a far exit a new tunnel gains speed for a second
+# or two, and a small download sees little else. Of 21 new tunnels to JP and SG, all
+# sound, 1 MB read 17 below the floor of 800, and 2 MB none; at a floor of 2000, 2 MB read
+# all of them below it, 4 MB 3, and 8 MB none. Tunnels slow under a load 2 MB caught as
+# often as 4 did. About 18 GB a month at 2 MB every 5 minutes; 0 turns the check for a
+# slow tunnel off, at no extra traffic — for a host whose traffic is metered or scarce.
 # The page is no substitute: in 146591 checks that measured both, it read below the floor
 # 17023 times, and in 78% of those the download of the same check was above it.
 BULK_TEST_MB=$BULK_TEST_MB
@@ -1580,13 +1583,13 @@ else
   fi
   # The rate the floor judges: part of a large download, counted from its first byte.
   # A busy tunnel queues — every first byte may wait seconds — while a download already
-  # flowing still runs fast; the page, smaller than one connection's window, arrives in
-  # a round trip or two and would read that wait as slowness. If the download itself is
-  # unavailable, the page is judged, so an outage on Cloudflare's side cannot rotate
-  # forever — and there the page is mostly right: of 60 such tunnels it called slow, 51
-  # were slow, dead or without a download again at the next check. Until 2.0 the download
-  # was part of Chrome's installer from dl.google.com; through the same tunnels
-  # Cloudflare's test read about a quarter higher, at every speed alike.
+  # flowing still runs fast; the page is timed with that wait and would read it as
+  # slowness. If the download itself is unavailable, the page is judged, so an outage on
+  # Cloudflare's side cannot rotate forever — and there the page is mostly right: of 60
+  # such tunnels it called slow, 51 were slow, dead or without a download again at the
+  # next check. Until 2.0 the download was part of Chrome's installer from dl.google.com;
+  # through the same tunnels Cloudflare's test read about a quarter higher, at every speed
+  # alike.
   if [ -z "$reason" ] && [ "${BULK_TEST_MB:-0}" -gt 0 ]; then
     read -r bcode bgot bfirst btotal <<<"$(curl -s -o /dev/null --max-time 25 "${S[@]}" \
       -w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}' \
