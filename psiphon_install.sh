@@ -869,14 +869,14 @@ DENY_REGIONS='$DENY_REGIONS'
 # reach it.
 MIN_THROUGHPUT_KBPS=$MIN_THROUGHPUT
 # Size, MB, of the watchdog's throughput download — Cloudflare's speed test, which sends
-# exactly that many bytes and names the exit in a header. A busy tunnel queues: every first byte waits, seconds at times, while a
-# download that is already flowing still runs fast. A page smaller than one connection's
-# window arrives in a round trip or two and reads that wait as slowness; a download
-# larger than the window measures the rate itself. The wait is logged, not judged. 4 MB
-# is four windows: the flow outlives several turns of its window, so a round trip
-# stretched by a queue caps it as it would cap a video — and at the floor it still takes
-# about five seconds. About 35 GB a month at 4 MB every 5 minutes; 0 turns the check for
-# a slow tunnel off, at no extra traffic — for a host whose traffic is metered or scarce.
+# exactly that many bytes and names the exit in a header. A busy tunnel queues: every
+# first byte waits, seconds at times, while a download that is already flowing still runs
+# fast. A page smaller than one connection's window arrives in a round trip or two and
+# reads that wait as slowness; a download counted from its first byte measures the rate
+# itself. The wait is logged, not judged. 4 MB is of the size a video player takes at a
+# time, 0.3 to 5.5 MB, so it is slow where a video would be — and at the floor it still
+# takes about five seconds. About 35 GB a month at 4 MB every 5 minutes; 0 turns the check
+# for a slow tunnel off, at no extra traffic — for a host whose traffic is metered or scarce.
 # The page is no substitute: in 146591 checks that measured both, it read below the floor
 # 17023 times, and in 78% of those the download of the same check was above it.
 BULK_TEST_MB=$BULK_TEST_MB
@@ -976,9 +976,13 @@ fi
 
 # Psiphon's window per SOCKS5 connection, in 32 KB blocks. Its default, 4 (128 KB), caps one
 # connection at about a window per round trip — ~20 Mbit/s over a 30 ms tunnel, however
-# idle the tunnel is. 32 (1 MB) measured 5-14x faster per connection with no added wait
-# for a small request behind eight downloads; 64 and 128 began to delay it.
-WINDOW=32
+# idle the tunnel is. Until 2.3 it was 32 (1 MB): behind eight downloads that never pause,
+# a small request began to wait from 2 MB on. YouTube does pause: a player takes a piece
+# at full speed and rests, and a few of the open connections move at once. Under such a
+# load, up to 230 Mbit/s in one tunnel, 128 (4 MB, the most Psiphon accepts) kept a small
+# request where it was and made one connection 2-3x faster, most of all through a far exit.
+# The price is memory: a connection whose reader stalls holds up to a window here.
+WINDOW=128
 # The same window for the packet path — but there it is one for all its traffic together,
 # since everything goes through a single SSH channel. Psiphon's default, 16 (512 KB), held
 # a whole instance to 2.7-3.2 MB/s over a 120 ms tunnel, with one download or with four;
