@@ -126,27 +126,39 @@ path, any setting of the SOCKS5 — `--socks-port`, `--http-port`, `--no-http`, 
 `--bulk-test-mb 0`, where no tunnel is judged slow, and `--seek-gl-ru`
 together with `--impersonate-gemini` or a `--deny-regions` that names RU.
 
-### What it asks of the host
+### What it uses
 
-This is a full tool, not one made for a host with a tight traffic limit. Users' traffic
-crosses the port twice, in from the tunnel and out to them, and the watchdog adds its own:
-about 50 GB a month for one tunnel, about 150 for a pool of two on a busy node. What to look
-at when choosing a host is its port, its processor and its memory:
+This is a full tool, not one made for a host with a tight traffic limit. Measured on
+2026-12-25, the watchdog, averaged over the time from one check to the next:
 
-- **The port.** What fills it is the users' traffic; the watchdog's share is small. Averaged
-  over time it takes about 0.02% of a 1 Gbit/s port for one tunnel and 0.05% for a pool of
-  two, or 0.2% and 0.5% of a 100 Mbit/s one. Its 4 MB download can fill the whole port, but
-  only for a moment: about 0.03 s at 1 Gbit/s, a third of a second at 100 Mbit/s.
-- **The processor** decrypts the users' traffic. On a test node with 4 virtual cores the
-  client took 30% of one core at 110 Mbit/s and 58% at 223 Mbit/s, about 21 core-seconds a
-  gigabyte.
-- **The memory** was 32–37 MB at that load. With `--socks`, a connection whose reader stalls
-  adds up to 4 MB, see [The window per connection](#the-window-per-connection).
+| | One tunnel | Pool of two |
+|---|---|---|
+| Of a 1 Gbit/s port | 0.02% | 0.03%, about 0.05% on a busy node |
+| Of 300 Mbit/s guaranteed on a shared port | 0.06% | 0.1%, about 0.15% on a busy node |
+| Of 100 Mbit/s guaranteed on a shared port | 0.2% | 0.3%, about 0.5% on a busy node |
+| Of one processor core | 0.25% | 0.5% |
+| Traffic in a month | about 55 GB | about 90 GB, about 150 GB on a busy node |
 
-Where traffic is limited all the same, there are settings for it: `--bulk-test-mb` makes the
-watchdog's download smaller or, at `0`, turns it off, one tunnel costs less than a pool, and
-`--no-watchdog` removes the checks altogether. The defaults keep to a reasonable amount; the
-script has no special tricks to shave it further.
+A check of one tunnel brought in 6.5–6.8 MB and took 0.75–0.8 s of processor time, one of a
+pool 11.3 MB and 1.6 s; on a busy node a pool takes more downloads, see "What a pool costs in
+checks". The 4 MB download itself is a short burst: on a test node it came at about 820 Mbit/s
+and lasted 0.04 s. It disturbed nothing there: with 12 of them in ten seconds instead of one
+in five minutes, pings sent 50 times a second kept their median and 95th percentile, and none
+of 2000 was lost.
+
+The Psiphon client, carrying users' traffic through `--socks` on a test node with 4 virtual
+cores:
+
+| | 110 Mbit/s | 223 Mbit/s |
+|---|---|---|
+| Of one processor core | 30% | 58% |
+| Memory | 32 MB | 37 MB |
+
+That is about 21 core-seconds a gigabyte. With `--socks` a connection whose reader stalls
+adds up to 4 MB of memory, see [The window per connection](#the-window-per-connection).
+
+`--bulk-test-mb` makes the watchdog's download smaller or, at `0`, turns it off, and
+`--no-watchdog` removes the checks altogether.
 
 ### Updating
 
