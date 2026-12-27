@@ -186,6 +186,16 @@ settings all the same:
 bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh) --update --instance N
 ```
 
+### Updating to 2.6
+
+On a VPS without IPv6 of its own, 2.2 to 2.5 sent the VPS's own IPv6 connections out through
+Psiphon: any program on it, `curl -6` for one, showed the IPv6 address of the Psiphon server.
+With no IPv6 route, Linux picks a source address itself, took the packet path's, and the rule
+for that address led into the tunnel. Since 2.6 only connections bound to the device go in, and
+the VPS's own IPv6 connections fail at once, as they did before the install. `update` replaces
+the rule; the outbound stays as it is. A VPS with IPv6 of its own was not affected, nor was an
+install with `--socks`.
+
 ### Updating to 2.5
 
 `update` keeps the settings with one exception: a stored `BULK_TEST_MB=4`, the default up
@@ -413,7 +423,7 @@ countries have more to give than the US.
 
 **The first packet.** The server takes the client's address from the first packet of a
 session and sends every reply there. So nothing but traffic bound to the device or leaving
-from its addresses is routed into it — never a default route. The IPv4 and the IPv6 address
+from its IPv4 address is routed into it — never a default route. The IPv4 and the IPv6 address
 do not disturb each other: either may come first (measured on 2026-12-19). In a test where a default route pointed into the
 device from the start, the client's own dials to other Psiphon servers leaked into it with
 another source address, and 7 of 8 new tunnels carried nothing back; with only traffic from
@@ -748,7 +758,7 @@ A second instance answers to `vps-psiphon-2`, with the same commands.
 | `/usr/local/sbin/vps-psiphon-youtube-check` | asks YouTube whether a browser on the exit is sent to its captcha; the watchdog runs it with `--impersonate-youtube` only |
 | `/usr/local/sbin/vps-psiphon` | CLI |
 | `vps-psiphon.service` | container under systemd, `Restart=always` |
-| `vps-psiphon` device, `10.9.1.2/30` and `fd00:10:9:1::2/64` | without `--socks`, the packet path: a tun device owned by the client's user, and rules `oif vps-psiphon` and `from <its address>` → table 5101, in IPv4 and IPv6, that route into it |
+| `vps-psiphon` device, `10.9.1.2/30` and `fd00:10:9:1::2/64` | without `--socks`, the packet path: a tun device owned by the client's user, and rules that route into it: `oif vps-psiphon` → table 5101 in IPv4 and IPv6, `from 10.9.1.2` → table 5101; `from fd00:10:9:1::2` is `unreachable`, so that no other program leaves through it |
 | `vps-psiphon-watchdog.timer` | a check 5 minutes after the previous one ended |
 | `/opt/vps-psiphon/config` | Psiphon config (container volume) |
 | `/opt/vps-psiphon/curl-impersonate` | with `--impersonate-youtube` or `--impersonate-gemini` only: the latest curl-impersonate release, checked against its sha256 |
@@ -1783,7 +1793,7 @@ connection, and a meek tunnel can read slower to it than it is for users, who op
   itself, so a host firewall applies to its ports like to any other, and a
   `DOCKER-USER` rule written for an older install has nothing left to filter.
   `ss -tlnp | grep 1080` should show your `BIND` address, never `0.0.0.0` or `[::]`.
-- **Nothing but traffic bound to the device or from its addresses may be routed into it.** Psiphon's
+- **Nothing but traffic bound to the device or from its IPv4 address may be routed into it.** Psiphon's
   server takes the client's address from the first packet of a session and answers
   there; a packet with another source address arriving first leaves the packet path
   dead for that session — see [SOCKS and the packet path](#socks-and-the-packet-path).
