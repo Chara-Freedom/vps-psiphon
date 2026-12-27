@@ -237,12 +237,13 @@ HTTP_PORT="${HTTP_PORT:-$((8079 + INSTANCE))}"
 if [ "$INSTANCE" = 1 ]; then OUT_TAG=psiphon-out; else OUT_TAG="psiphon-out-$INSTANCE"; fi
 # The packet path (not with --socks): a tun device named after the instance, an IPv4 and an
 # IPv6 address on it, and rules that send into it whatever xray binds to the device, and
-# whatever leaves from those addresses. The route's source is the device's address, so
-# bound traffic leaves from it. Nothing else is routed into the device: Psiphon's server
-# takes the client's address from the first packet of a session and sends every reply
-# there, so one packet with another source address arriving first (the client's own dials,
-# once a default route pointed into the device in a test) killed the path for the whole
-# session. The two families do not disturb each other (measured 2026-12-19: either first).
+# over IPv4 whatever leaves from its address; over IPv6 that is refused, see the launcher.
+# The route's source is the device's address, so bound traffic leaves from it. Nothing else
+# is routed into the device: Psiphon's server takes the client's address from the first
+# packet of a session and sends every reply there, so one packet with another source
+# address arriving first (the client's own dials, once a default route pointed into the
+# device in a test) killed the path for the whole session. The two families do not disturb
+# each other (measured 2026-12-19: either first).
 TUN_DEV="$P"
 TUN_ADDR="10.9.$INSTANCE.2"
 TUN_ADDR6="fd00:10:9:$INSTANCE::2"
@@ -807,8 +808,8 @@ fi
 # The settings of the one path this instance has: nothing is written that nothing reads.
 if [ "$MODE" = packet ]; then
   PATH_ENV="# The packet path: whatever xray binds to the tun device TUN_DEV, and whatever leaves from
-# TUN_ADDR or TUN_ADDR6, goes into that device, by rules that point at the routing table
-# TUN_TABLE. Derived from the instance number.
+# TUN_ADDR, goes into that device, by rules that point at the routing table TUN_TABLE.
+# Derived from the instance number.
 MODE=packet
 TUN_DEV=$TUN_DEV
 TUN_ADDR=$TUN_ADDR
@@ -934,20 +935,23 @@ if [ "$MODE" = packet ]; then
   # is unreachable) — never through the host's own route. A mark or a source address
   # would fall through to the main table and leave from the host's address whenever the
   # rule is missing: after a reboot until this runs, after an uninstall (measured
-  # 2026-12-19). Only traffic bound to the device or leaving from its addresses is routed
-  # into it — never a default route, see TUN_DEV in the installer. The rule by source
-  # address serves an outbound from 2.1 that binds to TUN_ADDR, and the replies pass the
-  # reverse-path check by it. Idempotent: after a reboot it is built again, on every other
-  # start it is already there.
+  # 2026-12-19). Only traffic bound to the device or leaving from its IPv4 address is
+  # routed into it — never a default route, see TUN_DEV in the installer. The rule by
+  # source address serves an outbound from 2.1 that binds to TUN_ADDR, and the replies pass
+  # the reverse-path check by it. Idempotent: after a reboot it is built again, on every
+  # other start it is already there.
   ip link show "$TUN_DEV" >/dev/null 2>&1 || ip tuntap add dev "$TUN_DEV" mode tun user 1000 group 1000
   ip addr replace "$TUN_ADDR/30" dev "$TUN_DEV"
   ip link set "$TUN_DEV" up
-  # rule <-4|-6> <selector> <value>: adds the rule unless the table's preference has it.
-  # Read whole first: a rule added twice is not an error to ip.
+  # rule <-4|-6> <selector> <value> [unreachable]: adds the rule unless the table's
+  # preference has it; without the last word it leads to the table. Read whole first: a
+  # rule added twice is not an error to ip.
   rule() {
-    local have
-    have="$(ip "$1" rule show pref "$TUN_TABLE")"
-    case "$have" in *"$2 $3 "*) ;; *) ip "$1" rule add "$2" "$3" lookup "$TUN_TABLE" pref "$TUN_TABLE" ;; esac
+    local fam="$1" sel="$2" val="$3" have
+    shift 3
+    [ $# -gt 0 ] || set -- lookup "$TUN_TABLE"
+    have="$(ip "$fam" rule show pref "$TUN_TABLE")"
+    case "$have" in *"$sel $val "*) ;; *) ip "$fam" rule add "$sel" "$val" "$@" pref "$TUN_TABLE" ;; esac
   }
   rule -4 from "$TUN_ADDR"
   rule -4 oif "$TUN_DEV"
@@ -958,8 +962,16 @@ if [ "$MODE" = packet ]; then
   # connection bound to the device fails rather than leaving any other way.
   if [ -n "${TUN_ADDR6:-}" ] && [ "$(cat "/proc/sys/net/ipv6/conf/$TUN_DEV/disable_ipv6" 2>/dev/null)" = 0 ]; then
     ip -6 addr replace "$TUN_ADDR6/64" dev "$TUN_DEV" nodad
-    rule -6 from "$TUN_ADDR6"
+    # Bound to the device: into the tunnel. From its address but not bound to it: refused.
+    # From 2.2 to 2.5 the address led into the tunnel too, and on a host without IPv6 of
+    # its own every program's IPv6 went out through Psiphon: with no route, Linux picks a
+    # source address itself — this one — and looks the route up again with it. IPv4 has no
+    # such second lookup. Refused rather than left without a rule: on a host with IPv6 the
+    # kernel's resets for connections already gone would leave through the public interface
+    # from this private address (both measured 2026-12-28). The order matters: rules of one
+    # preference are read in the order they were added, and bound traffic has this source.
     rule -6 oif "$TUN_DEV"
+    rule -6 from "$TUN_ADDR6" unreachable
     ip -6 route replace default dev "$TUN_DEV" src "$TUN_ADDR6" table "$TUN_TABLE"
   elif [ -n "${TUN_ADDR6:-}" ]; then
     echo "@P@-run: IPv6 is off on $TUN_DEV, so the packet path carries IPv4 only" >&2
@@ -1906,7 +1918,7 @@ case "${1:-status}" in
       while ip rule del from "$TUN_ADDR" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
       while ip rule del oif "$TUN_DEV" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
       if [ -n "$TUN_ADDR6" ]; then
-        while ip -6 rule del from "$TUN_ADDR6" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
+        while ip -6 rule del from "$TUN_ADDR6" pref "$TUN_TABLE" 2>/dev/null; do :; done
       fi
       while ip -6 rule del oif "$TUN_DEV" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
       ip route flush table "$TUN_TABLE" 2>/dev/null
@@ -2013,6 +2025,9 @@ systemctl enable $P.service >/dev/null 2>&1
 # keep running with the previous parameters. The restart brings a fresh tunnel, and the
 # watchdog does not carry the old one's failures over to it.
 #
+# The IPv6 rule of 2.2-2.5 that led the device's address into the tunnel goes first: the
+# launcher adds the one that refuses it only where no rule for that address stands.
+while ip -6 rule del from "$TUN_ADDR6" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
 # An install that had the packet path and goes to --socks leaves the device, its rules and
 # its table behind; they go once the client that holds the device is stopped.
 if [ "$MODE" = socks ] && ip link show "$TUN_DEV" >/dev/null 2>&1; then
@@ -2020,7 +2035,7 @@ if [ "$MODE" = socks ] && ip link show "$TUN_DEV" >/dev/null 2>&1; then
   # By selector, not by preference alone: see the uninstall in the CLI.
   while ip rule del from "$TUN_ADDR" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
   while ip rule del oif "$TUN_DEV" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
-  while ip -6 rule del from "$TUN_ADDR6" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
+  while ip -6 rule del from "$TUN_ADDR6" pref "$TUN_TABLE" 2>/dev/null; do :; done
   while ip -6 rule del oif "$TUN_DEV" lookup "$TUN_TABLE" pref "$TUN_TABLE" 2>/dev/null; do :; done
   ip route flush table "$TUN_TABLE" 2>/dev/null || true
   ip -6 route flush table "$TUN_TABLE" 2>/dev/null || true
