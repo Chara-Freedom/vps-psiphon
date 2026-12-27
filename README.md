@@ -196,6 +196,11 @@ the VPS's own IPv6 connections fail at once, as they did before the install. `up
 the rule; the outbound stays as it is. A VPS with IPv6 of its own was not affected, nor was an
 install with `--socks`.
 
+One more case, on a VPS with IPv6: while its own address is deprecated (`ip -6 addr` says so, for
+instance when the provider is changing it), Linux preferred the packet path's address, and the
+VPS's own IPv6 went out from that private address and got no answers. The packet path's address
+is now marked as one not to prefer.
+
 ### Updating to 2.5
 
 `update` keeps the settings with one exception: a stored `BULK_TEST_MB=4`, the default up
