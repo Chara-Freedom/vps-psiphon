@@ -961,7 +961,12 @@ if [ "$MODE" = packet ]; then
   # host with IPv6 turned off on the device the path carries IPv4 only, and an IPv6
   # connection bound to the device fails rather than leaving any other way.
   if [ -n "${TUN_ADDR6:-}" ] && [ "$(cat "/proc/sys/net/ipv6/conf/$TUN_DEV/disable_ipv6" 2>/dev/null)" = 0 ]; then
-    ip -6 addr replace "$TUN_ADDR6/64" dev "$TUN_DEV" nodad
+    # preferred_lft 0: Linux takes this address for a connection by itself only where the
+    # host has no other. Without it, a host whose own address is deprecated (its provider is
+    # changing it) sent its IPv6 out through the public interface from this private address,
+    # and no answer came back (measured 2026-12-28). The route below names it as its source,
+    # so traffic bound to the device leaves from it all the same.
+    ip -6 addr replace "$TUN_ADDR6/64" dev "$TUN_DEV" nodad valid_lft forever preferred_lft 0
     # Bound to the device: into the tunnel. From its address but not bound to it: refused.
     # From 2.2 to 2.5 the address led into the tunnel too, and on a host without IPv6 of
     # its own every program's IPv6 went out through Psiphon: with no route, Linux picks a
