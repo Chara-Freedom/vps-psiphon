@@ -99,12 +99,13 @@ keep — see [Updating to 2.0](#updating-to-20).
 | `--socks-port N` | 1080+N-1 | with `--socks`: SOCKS5 port for xray |
 | `--http-port N` | 8080+N-1 | with `--socks`: HTTP proxy port |
 | `--no-http` | — | with `--socks`: do not run the HTTP proxy at all |
-| `--deny-regions 'CC…'` | `RU BY IR SY CU KP CN VE` | countries the exit must never be in; checked first, in every mode. Empty disables it |
+| `--deny-regions 'CC…'` | `RU BY IR SY CU KP CN VE` | countries the exit must never be in; checked first. Not consulted with `--seek-gl-ru` and `--ignore-google`. Empty disables it |
 | `--bulk-test-mb N` | 2 | size of the watchdog's throughput download, MB — about 18 GB a month at 2, see [The floor and the size of the download](#the-floor-and-the-size-of-the-download). `0` turns the check for a slow tunnel off, at no extra traffic, for a host whose traffic is metered or scarce; every other check stays |
 | `--tunnel-pool N` | 1 | with `--socks`: tunnels this instance keeps at once, 1-32 (Psiphon's `TunnelPoolSize`) — see A pool of tunnels in one instance |
 | `--impersonate-youtube` | off | install curl-impersonate and let the watchdog open the page of a current YouTube video with a browser's TLS handshake, so that Google's captcha on YouTube is seen and rotates at once; see The captcha on YouTube |
 | `--impersonate-gemini` | off | install curl-impersonate and send the Gemini check's page request and message with a browser's TLS handshake, so that a captcha Google shows browsers opening Gemini's page on the exit is seen and rotates at once — for a node whose Gemini leaves through the tunnel while `www.google.com` does not; see A captcha that cannot be solved. Until 1.5 this was `--impersonate`, and `--update` keeps a stored one as this |
 | `--seek-gl-ru` | off | keep only an exit Google places in Russia (`"GL":"RU"`) and rotate every other one at once — for a tunnel that carries YouTube alone; see Looking for a Russian verdict |
+| `--ignore-google` | off | do not judge the exit by what Google thinks of it: only a dead, stalled or slow tunnel rotates — for a tunnel not meant for Google's services; see When Google does not matter |
 | `--turbo` | off | rotate a slow tunnel at its first slow check instead of the second in a row; see Turbo mode |
 | `--bind ADDR` | docker0 gateway | with `--socks`: host address the proxies listen on; the first IPv4 address of its interface |
 | `--bind-loopback` | — | with `--socks`: listen on `127.0.0.1` instead of the gateway |
@@ -126,9 +127,10 @@ path, any setting of the SOCKS5 — `--socks-port`, `--http-port`, `--no-http`, 
 `--http-port` with `--no-http`, the SOCKS5 and the HTTP proxy on one port,
 `--no-watchdog` together with any setting only the watchdog acts on —
 `--impersonate-youtube`, `--impersonate-gemini`, `--deny-regions`, `--bulk-test-mb`,
-`--seek-gl-ru`, `--turbo`: stored, nothing would act on them — `--turbo` together with
-`--bulk-test-mb 0`, where no tunnel is judged slow, and `--seek-gl-ru`
-together with `--impersonate-gemini` or a `--deny-regions` that names RU.
+`--seek-gl-ru`, `--ignore-google`, `--turbo`: stored, nothing would act on them —
+`--turbo` together with `--bulk-test-mb 0`, where no tunnel is judged slow, `--seek-gl-ru`
+together with `--impersonate-gemini` or a `--deny-regions` that names RU, and
+`--ignore-google` together with any setting that judges by Google.
 
 ### What it uses
 
@@ -783,13 +785,13 @@ For instance N > 1, every name above carries `-N`: `/etc/default/vps-psiphon-2`,
 Rotation triggers. Each rotates at the first failure except a slow tunnel, which waits for
 a second failure in a row unless `--turbo` is on; the seventh applies only with
 `--impersonate-gemini`, the ninth only with `--impersonate-youtube`, the tenth only with
-`--seek-gl-ru`:
+`--seek-gl-ru`. With `--ignore-google` only the first, the fourth and the fifth apply:
 
 1. **tunnel dead** — nothing answers through it: `packet-dead` or `socks-dead` in the
    journal. Every check goes by the path the instance has, the one its users are on.
 2. **denied country** — Google places the exit in a sanctioned or Google-blocked
-   region (`DENY_REGIONS`, default `RU BY IR SY CU KP CN VE`). Checked first, in
-   every mode but `--seek-gl-ru`, where only the tenth judges Google's verdict.
+   region (`DENY_REGIONS`, default `RU BY IR SY CU KP CN VE`). Checked first,
+   except with `--seek-gl-ru`, where only the tenth judges Google's verdict.
 3. **country mismatch** — Google's verdict about the exit (`GL`) is not the country
    Psiphon reports for the server it connected to. Google has reclassified that
    address, and such exits break Google's AI services — see
@@ -1545,6 +1547,30 @@ search is the watchdog's; and a `--deny-regions` that names RU — it denies the
 verdict searched for. Without `--impersonate-youtube` it installs, and the captcha then
 goes unwatched.
 
+### When Google does not matter
+
+The watchdog asks Google where an exit is not to learn where it is. Google places some exits in
+the wrong country, and this is what the check is for: such an exit breaks Gemini or AI Studio,
+however right every other geolocation service is about it. Of 59 exits measured in one night, 12
+were like that. A vote among several services would keep exactly these — see
+[A mismatch, not a country](#a-mismatch-not-a-country).
+
+For a tunnel that is not meant for Google's services these rotations are only restarts.
+`--ignore-google` leaves them out: neither the country Google names nor Gemini's answer is
+judged, and what still rotates is a dead tunnel, a stalled one and a slow one:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh) --ignore-google
+```
+
+YouTube's page is still fetched: one small request tells whether the tunnel is stalled and
+names the exits of a pool. Google's country stays in the journal and in `status`, which then
+shows `google : ignored` and `gemini : not asked`.
+
+Refused together with it, before anything is written, is whatever judges by Google:
+`--seek-gl-ru`, `--impersonate-youtube`, `--impersonate-gemini` and a `--deny-regions` with
+countries in it.
+
 ### Optional settings
 
 These live in `/etc/default/vps-psiphon`. That file is sourced by the shell, so **any
@@ -1558,8 +1584,9 @@ is run as a command.
 | `FAIL_THRESHOLD=2` | slow checks in a row that rotate a slow tunnel; `--turbo` sets `1` |
 | `TUNNEL_POOL_SIZE=1` | with `--socks`: tunnels kept open at once, 1-32; applies from the next restart (`systemctl restart vps-psiphon`) |
 | `REGION_POOL='DE NL FR'` | countries each rotation advances through; empty pins rotations to `EGRESS_REGION` |
-| `DENY_REGIONS='RU BY IR SY CU KP CN VE'` | countries the exit must never be in. Checked first, in every mode but `--seek-gl-ru`; empty disables it |
+| `DENY_REGIONS='RU BY IR SY CU KP CN VE'` | countries the exit must never be in. Checked first, except with `--seek-gl-ru` and `--ignore-google`; empty disables it |
 | `SEEK_GL_RU=0` | `1`: keep only an exit Google places in Russia — set it with `--seek-gl-ru`, which also refuses the settings that contradict it |
+| `IGNORE_GOOGLE=0` | `1`: do not judge the exit by what Google thinks of it — set it with `--ignore-google`, which also refuses the settings that contradict it |
 ## Measurements
 
 VPS in Finland (Hetzner, 12 CPU / 64 GB), August 2026, exit region DE.
