@@ -64,6 +64,7 @@ TUNNEL_POOL=""; TUNNEL_POOL_SET=0
 IMPERSONATE_YOUTUBE=0; IMPERSONATE_YOUTUBE_SET=0
 IMPERSONATE_GEMINI=0; IMPERSONATE_GEMINI_SET=0
 SEEK_GL_RU=0; SEEK_GL_RU_SET=0
+IGNORE_GOOGLE=0; IGNORE_GOOGLE_SET=0
 # Slow checks in a row that rotate a tunnel; --turbo makes it 1.
 FAIL_THRESHOLD=2
 WATCHDOG_SET=0
@@ -109,9 +110,9 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
                        port you name explicitly is refused instead.
   --no-http            with --socks: do not run the HTTP proxy
   --deny-regions 'CC…' countries the exit must never be in, space or comma
-                       separated. Default: RU BY IR SY CU KP CN VE. Checked in
-                       every mode but --seek-gl-ru, before anything else. Empty
-                       disables it.
+                       separated. Default: RU BY IR SY CU KP CN VE. Checked
+                       before anything else, except with --seek-gl-ru and
+                       --ignore-google. Empty disables it.
   --bulk-test-mb N     size of the watchdog's throughput download, MB, default 2:
                        about 18 GB a month through the tunnel. 0 turns the check
                        for a slow tunnel off, at no extra traffic — for a host with
@@ -139,6 +140,10 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
                        it is not asked. Best with --impersonate-youtube, so that
                        an exit whose YouTube sends browsers to the captcha is
                        rotated too.
+  --ignore-google      do not judge the exit by what Google thinks of it: neither
+                       the country Google places it in nor Gemini's refusal rotates.
+                       A dead, stalled or slow tunnel still does. For a tunnel that
+                       is not meant for Google's services.
   --turbo              rotate a slow tunnel at its first slow check instead of the
                        second in a row, five minutes later. Every other failure
                        rotates at the first anyway. The price: about half of the
@@ -158,7 +163,7 @@ earlier install. To update and keep the settings: vps-psiphon update [--force].
                        on a reinstall too. The settings only the watchdog acts on
                        are refused with it: --impersonate-youtube,
                        --impersonate-gemini, --deny-regions, --bulk-test-mb,
-                       --seek-gl-ru, --turbo
+                       --seek-gl-ru, --ignore-google, --turbo
   --update             reinstall this instance with every setting its last install
                        stored: the flags given then, the pool's current country and
                        the values edited in /etc/default/vps-psiphon. What
@@ -196,6 +201,7 @@ while [ $# -gt 0 ]; do
     --impersonate-youtube)    IMPERSONATE_YOUTUBE=1; IMPERSONATE_YOUTUBE_SET=1; shift ;;
     --impersonate-gemini)     IMPERSONATE_GEMINI=1;  IMPERSONATE_GEMINI_SET=1;  shift ;;
     --seek-gl-ru)             SEEK_GL_RU=1;          SEEK_GL_RU_SET=1;          shift ;;
+    --ignore-google)          IGNORE_GOOGLE=1;       IGNORE_GOOGLE_SET=1;       shift ;;
     --turbo)         FAIL_THRESHOLD=1;       shift   ;;
     --http|--no-impersonate-youtube|--no-impersonate-gemini|--no-seek-gl-ru)
       echo "$1 is gone in 1.6: a run installs afresh and keeps nothing, so leave out what" >&2
@@ -337,6 +343,7 @@ if [ "$UPDATE" = 1 ]; then
   [ -n "$V" ] || V="$(stored IMPERSONATE)"
   [ -n "$V" ] && IMPERSONATE_GEMINI="$V"
   V="$(stored SEEK_GL_RU)";    [ -n "$V" ] && SEEK_GL_RU="$V"
+  V="$(stored IGNORE_GOOGLE)"; [ -n "$V" ] && IGNORE_GOOGLE="$V"
   V="$(stored FAIL_THRESHOLD)"; [ -n "$V" ] && FAIL_THRESHOLD="$V"
   # Before 1.6 the watchdog's switch was not stored; the timer's own state tells it.
   V="$(stored WATCHDOG)"
@@ -535,6 +542,7 @@ if [ "$WATCHDOG" = 0 ]; then
   [ "$DENY_REGIONS_SET" = 1 ] && WD_ONLY="$WD_ONLY --deny-regions"
   [ "$BULK_TEST_SET" = 1 ] && WD_ONLY="$WD_ONLY --bulk-test-mb"
   [ "$SEEK_GL_RU" = 1 ] && WD_ONLY="$WD_ONLY --seek-gl-ru"
+  [ "$IGNORE_GOOGLE" = 1 ] && WD_ONLY="$WD_ONLY --ignore-google"
   [ "$FAIL_THRESHOLD" = 1 ] && WD_ONLY="$WD_ONLY --turbo"
   [ -n "$WD_ONLY" ] && conflict "--no-watchdog ($(from "$WATCHDOG_SET")) with$WD_ONLY ($(from 1)): these are the
      watchdog's settings, and without it nothing acts on them. Leave out one side."
@@ -559,6 +567,17 @@ if [ "$SEEK_GL_RU" = 1 ]; then
      it is not consulted." ;;
     esac
   fi
+fi
+# --ignore-google judges nothing by Google, and each of these is a judgement by Google. An
+# empty deny-list denies nothing, so it goes along with it.
+if [ "$IGNORE_GOOGLE" = 1 ]; then
+  BY_GOOGLE=""
+  [ "$SEEK_GL_RU" = 1 ] && BY_GOOGLE="$BY_GOOGLE --seek-gl-ru"
+  [ "$IMPERSONATE_YOUTUBE" = 1 ] && BY_GOOGLE="$BY_GOOGLE --impersonate-youtube"
+  [ "$IMPERSONATE_GEMINI" = 1 ] && BY_GOOGLE="$BY_GOOGLE --impersonate-gemini"
+  [ "$DENY_REGIONS_SET" = 1 ] && [ -n "$DENY_REGIONS" ] && BY_GOOGLE="$BY_GOOGLE --deny-regions"
+  [ -n "$BY_GOOGLE" ] && conflict "--ignore-google ($(from "$IGNORE_GOOGLE_SET")) with$BY_GOOGLE ($(from 1)): these rotate an exit for what
+     Google thinks of it, and --ignore-google rotates none for that. Leave out one side."
 fi
 if [ -n "$CONFLICTS" ]; then
   [ "$UPDATE" = 1 ] && CONFLICTS="$CONFLICTS
@@ -651,6 +670,7 @@ fi
 say "vps-psiphon $VERSION  image=$IMAGE  egress=${EGRESS_REGION:-auto}  device=$DEVICE_REGION  $PATH_DESC"
 [ "$UPDATE" = 1 ] && say "--update: every setting is the one the last install stored"
 [ "$SEEK_GL_RU" = 1 ] && say "seeking an exit Google places in Russia (--seek-gl-ru): any other verdict rotates, Gemini is not asked"
+[ "$IGNORE_GOOGLE" = 1 ] && say "Google's opinion of the exit is ignored (--ignore-google): only a dead, stalled or slow tunnel rotates"
 
 # --------------------------------------------------------- curl-impersonate --
 # With --impersonate-gemini the Gemini check sends its page request and its message with a
@@ -780,9 +800,9 @@ chown -R 1000:1000 "$CONF_DIR"
 [ -n "$TUNNEL_POOL" ] || TUNNEL_POOL=1
 [ -n "$MIN_THROUGHPUT" ] || MIN_THROUGHPUT=800
 
-# A country both requested and denied rotates forever. Not while searching: there the
-# deny-list is not consulted.
-[ "$SEEK_GL_RU" = 1 ] || for r in ${EGRESS_REGION:-} ${REGION_POOL:-}; do
+# A country both requested and denied rotates forever. Not while searching, nor when Google
+# is ignored: there the deny-list is not consulted.
+[ "$SEEK_GL_RU" = 1 ] || [ "$IGNORE_GOOGLE" = 1 ] || for r in ${EGRESS_REGION:-} ${REGION_POOL:-}; do
   case " $DENY_REGIONS " in
     *" $r "*) say "!! '$r' is both requested and denied — every exit there will be rejected" ;;
   esac
@@ -883,8 +903,8 @@ FAIL_THRESHOLD=$FAIL_THRESHOLD
 # Countries to rotate through, space separated; empty keeps rotations inside
 # EGRESS_REGION. A retry then draws on another country's servers.
 REGION_POOL='$REGION_POOL'
-# Countries the exit must never be in, per Google's verdict. Checked first, in every
-# mode but SEEK_GL_RU=1, where nothing but RU passes. Empty disables it.
+# Countries the exit must never be in, per Google's verdict. Checked first, except with
+# SEEK_GL_RU=1, where nothing but RU passes, and IGNORE_GOOGLE=1. Empty disables it.
 DENY_REGIONS='$DENY_REGIONS'
 # Minimum throughput, KB/s; 0 disables. It judges the download below, counted from its
 # first byte on; at BULK_TEST_MB=0 there is no download, and no rate is judged. One floor
@@ -928,6 +948,11 @@ IMPERSONATE_GEMINI=$IMPERSONATE_GEMINI
 # is not asked either: a tunnel in this mode is for YouTube alone. Best with
 # IMPERSONATE_YOUTUBE=1. Set by --seek-gl-ru.
 SEEK_GL_RU=$SEEK_GL_RU
+# 1: the exit is not judged by what Google thinks of it: neither DENY_REGIONS nor the
+# mismatch with the server's country is asked, nor is Gemini. A dead, stalled or slow tunnel
+# still rotates. YouTube's page is fetched all the same: it tells a stalled tunnel, and
+# names the exits of a pool. Set by --ignore-google.
+IGNORE_GOOGLE=$IGNORE_GOOGLE
 # 0: no watchdog (--no-watchdog). Kept here so that \`$P update\` keeps it.
 WATCHDOG=$WATCHDOG
 EOF
@@ -1375,7 +1400,9 @@ put "/usr/local/sbin/$P-watchdog" <<'WD'
 #   1. tunnel dead       — nothing answers through it: packet-dead or socks-dead, by the
 #      path the instance has.
 #   2. denied country    — Google places the exit in DENY_REGIONS. Checked first. Not
-#      asked with SEEK_GL_RU=1, nor is 3: there only trigger 10 judges the verdict.
+#      asked with SEEK_GL_RU=1, nor is 3: there only trigger 10 judges the verdict. With
+#      IGNORE_GOOGLE=1 nothing here that is Google's opinion of the exit is asked: 2, 3
+#      and 6 to 10. What is left is 1, 4 and 5.
 #   3. country mismatch  — Google's verdict ("GL":"XX" in YouTube's page source) is not
 #      the country Psiphon reports for the server. Such an address is one Google has
 #      reclassified, and it breaks Google's AI services: of 59 exits measured in one
@@ -1537,7 +1564,7 @@ pool_check() {
     g="${PGL[$k]}"; r=""
     if [ "${SEEK_GL_RU:-0}" = 1 ]; then
       [ "$g" = RU ] || r="not-gl-ru (Google sees $g at exit $k; this tunnel looks for RU)"
-    else
+    elif [ "${IGNORE_GOOGLE:-0}" != 1 ]; then
       case " ${DENY_REGIONS:-} " in
         *" $g "*) r="denied-country (Google sees $g at exit $k — sanctioned or Google-blocked)" ;;
       esac
@@ -1611,7 +1638,7 @@ else
   if [ -n "$gl" ] && [ "${SEEK_GL_RU:-0}" = 1 ]; then
     # The one verdict wanted; the server's own country is never RU, so no mismatch rule.
     [ "$gl" = RU ] || reason="not-gl-ru (Google sees $gl; this tunnel looks for RU)"
-  elif [ -n "$gl" ]; then
+  elif [ -n "$gl" ] && [ "${IGNORE_GOOGLE:-0}" != 1 ]; then
     case " ${DENY_REGIONS:-} " in
       *" $gl "*) reason="denied-country (Google sees $gl — sanctioned or Google-blocked)" ;;
     esac
@@ -1681,8 +1708,9 @@ fi
 
 # Gemini is asked at every check: its answer about an exit can change while the tunnel
 # lasts. A tunnel already failing decisively is rotated anyway, so it is not asked; nor
-# is one that SEEK_GL_RU keeps, since Gemini refuses every exit Google places in Russia.
-if [ "$alive" = 1 ] && [ "$decisive" = 0 ] && [ "${SEEK_GL_RU:-0}" != 1 ]; then
+# is one that SEEK_GL_RU keeps, since Gemini refuses every exit Google places in Russia;
+# nor any with IGNORE_GOOGLE=1.
+if [ "$alive" = 1 ] && [ "$decisive" = 0 ] && [ "${SEEK_GL_RU:-0}" != 1 ] && [ "${IGNORE_GOOGLE:-0}" != 1 ]; then
   gem="$(/usr/local/sbin/@P@-gemini-check)"; grc=$?
   log "gemini: $gem"
   if [ "$grc" = 1 ]; then
@@ -1822,8 +1850,10 @@ status() {
   [ -n "${REGION_POOL:-}" ] && echo "pool      : ${REGION_POOL}   (each rotation advances one step)"
   if [ "${SEEK_GL_RU:-0}" = 1 ]; then
     echo "seek      : RU   (--seek-gl-ru: only an exit Google places in Russia is kept)"
+  elif [ "${IGNORE_GOOGLE:-0}" = 1 ]; then
+    echo "google    : ignored   (--ignore-google: only a dead, stalled or slow tunnel rotates)"
   elif [ -n "${DENY_REGIONS:-}" ]; then
-    echo "deny      : ${DENY_REGIONS}   (rejected in every mode but --seek-gl-ru, checked first)"
+    echo "deny      : ${DENY_REGIONS}   (an exit Google places there is rejected, checked first)"
   fi
   if [ "$MODE" = socks ]; then
     if [ "${PUBLISH_HTTP:-1}" = 1 ]; then
@@ -1851,6 +1881,8 @@ status() {
   if [ "${SEEK_GL_RU:-0}" = 1 ]; then
     if [ "$gl" = RU ]; then gl_verdict="the verdict this tunnel looks for"
     elif [ -n "$gl" ]; then gl_verdict="not RU — the watchdog will rotate"; fi
+  elif [ "${IGNORE_GOOGLE:-0}" = 1 ]; then
+    gl_verdict="Google's own verdict about this exit, ignored"
   else
     case " ${DENY_REGIONS:-} " in *" ${gl:-none} "*) gl_verdict="DENIED — the watchdog will rotate" ;; esac
   fi
@@ -1873,6 +1905,8 @@ status() {
   fi
   if [ "${SEEK_GL_RU:-0}" = 1 ]; then
     echo "gemini    : not asked (--seek-gl-ru: Gemini refuses every exit Google places in Russia)"
+  elif [ "${IGNORE_GOOGLE:-0}" = 1 ]; then
+    echo "gemini    : not asked (--ignore-google)"
   else
     echo -n "gemini    : "; /usr/local/sbin/@P@-gemini-check || true
   fi
