@@ -1549,10 +1549,10 @@ goes unwatched.
 
 ### When Google does not matter
 
-The watchdog asks Google where an exit is not to learn where it is. Google places some exits in
-the wrong country, and this is what the check is for: such an exit breaks Gemini or AI Studio,
-however right every other geolocation service is about it. Of 59 exits measured in one night, 12
-were like that. A vote among several services would keep exactly these — see
+The watchdog does not ask Google to learn where an exit is: Psiphon itself names the country of
+its server, and no geolocation service is needed for that, one or several. It asks what Google
+thinks of the exit. Google places some of them in the wrong country, and Gemini or AI Studio does
+not work there: 12 of 59 exits measured in one night were like that, see
 [A mismatch, not a country](#a-mismatch-not-a-country).
 
 For a tunnel that is not meant for Google's services these rotations are only restarts.
