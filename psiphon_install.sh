@@ -354,8 +354,7 @@ put() { sed "s/@P@/$P/g" > "$1"; }
 
 # ---------------------------------------------------------------- preflight --
 [ "$(id -u)" = 0 ] || die "run as root"
-command -v docker >/dev/null || die "docker is not installed"
-docker info >/dev/null 2>&1 || die "docker daemon is not running"
+[ -d /run/systemd/system ] || die "systemd is not running this host, and the tunnel is a systemd service"
 command -v curl >/dev/null || die "curl is not installed"
 command -v ip >/dev/null || die "ip (iproute2) is not installed"
 if [ "$MODE" = packet ]; then
@@ -378,6 +377,32 @@ if [ "$MODE" = packet ]; then
                | awk -v a="fd00:10:9:$INSTANCE::" -v d="$TUN_DEV" 'index($4, a) == 1 && $2 != d {print $2; exit}')"
   [ -z "$TUN_CLASH" ] || die "fd00:10:9:$INSTANCE::/64 is already in use on $TUN_CLASH; the packet path of instance $INSTANCE needs $TUN_ADDR6"
 fi
+
+# Docker, where the host has none: after every check that does not need it, so a host that
+# cannot run this gets nothing installed. Docker's own script knows Debian, Ubuntu, Fedora
+# and the RHEL family; a package manager alone would not do, since RHEL and its rebuilds
+# ship no docker package. It does not know Arch and openSUSE, which do ship one. A docker
+# that is there but stopped is left as it is: someone may have stopped it on purpose.
+install_docker() {
+  if command -v pacman >/dev/null; then
+    pacman -Sy --needed --noconfirm docker
+  elif command -v zypper >/dev/null; then
+    zypper --non-interactive install docker
+  else
+    local f rc=0
+    f="$(mktemp)"
+    curl -fsSL --max-time 60 https://get.docker.com -o "$f" && sh "$f" || rc=1
+    rm -f "$f"
+    return "$rc"
+  fi
+}
+if ! command -v docker >/dev/null; then
+  say "docker is not installed: installing it"
+  install_docker && systemctl enable --now docker || true
+  command -v docker >/dev/null || die "docker could not be installed, the reason is above. Install it yourself and run this again:
+       https://docs.docker.com/engine/install/"
+fi
+docker info >/dev/null 2>&1 || die "docker daemon is not running, see: systemctl status docker"
 
 # ------------------------------------------------------------- bind address --
 # With --socks only; on the packet path the client listens on nothing.
