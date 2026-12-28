@@ -1403,22 +1403,22 @@ front page answered on every exit. In the same hour a browser opening Gemini's p
 sent to `/sorry` on each of 11 exits drawn in the US for seven tunnels within ten
 minutes, and on 2 of 6 other exits.
 
-`--impersonate-youtube` makes the watchdog look for it. At every check it reads the feed
-of YouTube's own channel (about 17 KB) for the newest video that is not a Short, opens
-that video's page with the newest Chrome curl-impersonate knows, through the tunnel, and
-judges by its response head alone. A redirect to `/sorry` — of the feed or of the video — is
+`--impersonate-youtube` makes the watchdog look for it. At every check it searches YouTube
+for `news` with the filters "last hour" and "video" (about 105 KB, up to 0.9 GB a month), opens
+the page of the first video found with the newest Chrome curl-impersonate knows, through the
+tunnel, and judges by its response head alone. A redirect to `/sorry` — of the search or of the video — is
 exit status 3, and the watchdog rotates at once; 0 is a page served, 2 anything else,
 which never rotates, and 5 a missing curl-impersonate. A page saying "Sign in to confirm
 you're not a bot" is not the captcha and judges nothing: for a visitor without an account
 it showed for both kinds of request on 8 of 9 exits checked that day.
 
-A Short is skipped because its page judges nothing either. On 2026-12-09, when the newest
-video of the channel was a Short, its page asked as `/watch?v=` answered `303` to
-`/shorts/` on 13 of 30 requests (one through each of 30 WARP accounts, six addresses),
-and `/shorts/` sent a visitor without cookies on to the consent page on each of those 13:
-neither the page nor `/sorry`, so up to 1.7 the check said nothing there. The feed links a
-Short as `/shorts/<id>` and any other video as `/watch?v=<id>`; with only Shorts in it
-the check is inconclusive.
+Up to 2.6 the video came from the feed of YouTube's own channel. YouTube serves feeds from a
+separate server, and that server often answers `503`, whoever asks and for any channel: on
+2026-12-28 once to 100 requests of 100, 60 of them with no Psiphon in between. Without a video
+the captcha went unwatched — in 8–14% of the checks on 2026-12-27 on two working nodes. Search is part of YouTube itself: it opened on all of 60 tunnels, the 11 with the captcha
+among them. A video from the last hour and the channel's newest one, ten days old, gave the same
+verdict on every tunnel where both were asked, 59 of 59. The filter "video" leaves Shorts out,
+whose page judges nothing: it answers with a redirect to `/shorts/`.
 
 ```
 vps-psiphon-youtube-check
