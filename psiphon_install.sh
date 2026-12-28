@@ -1346,14 +1346,16 @@ put "/usr/local/sbin/$P-youtube-check" <<'YTC'
 # The watchdog runs it with IMPERSONATE_YOUTUBE=1 only. Both requests go by curl-impersonate
 # as the newest Chrome it knows, by the path xray uses, like the watchdog's YouTube page.
 #
-# The video is the newest one on YouTube's own channel that is not a Short, read from the
-# channel's feed at every run (about 17 KB). On one exit, asked five times over seven
-# minutes, the page of a current video went to the captcha every time — for plain curl
-# too — while the page of the oldest video on YouTube, asked four times in between, kept
-# loading: a fixed old video would miss it. A Short is skipped because its page judges
-# nothing: asked as /watch?v=, it answered 303 to /shorts/ on 13 of 30 requests (30 WARP
-# accounts), and /shorts/ sent a visitor without cookies on to the consent page on each of
-# those 13. The feed links a Short as /shorts/<id> and any other video as /watch?v=<id>.
+# The video is the first one YouTube's search gives for "news" with its filters "last hour"
+# and "video", read at every run (about 105 KB); the filter leaves Shorts out. It has to be
+# a recent one: on one exit, asked five times over seven minutes, the page of a current
+# video went to the captcha every time — for plain curl too — while the page of the oldest
+# video on YouTube, asked four times in between, kept loading. Of 60 tunnels, 11 sent the
+# page of a video less than an hour old to the captcha, and the same 11 that of one ten days
+# old, while search itself opened on all 60 (2026-12-28). Up to 2.6 the video came from the
+# feed of YouTube's own channel. YouTube's feed server often answers 503, to anyone and for
+# any channel — once to 100 requests of 100, 60 of them with no Psiphon in between — and
+# with no video the captcha went unwatched.
 # Only the response head of the video's page decides. A page that says "Sign in to confirm
 # you're not a bot" is not the captcha and judges nothing: for a visitor without an
 # account it showed on nearly every exit measured.
@@ -1371,15 +1373,15 @@ d="$(mktemp -d)" || { echo "inconclusive (no temp dir)"; exit 2; }
 trap 'rm -rf "$d"' EXIT
 SORRY='^location: *https://[^/]*(google\.[a-z.]+|youtube\.com)/sorry/'
 
-"${G[@]}" --max-time 20 -D "$d/fhead" -o "$d/feed" \
-  'https://www.youtube.com/feeds/videos.xml?channel_id=UCBR8-60-B28hp2BmDPdntcQ' 2>/dev/null
-if grep -qiE "$SORRY" "$d/fhead" 2>/dev/null; then
-  echo "CAPTCHA — Google sends a browser on this exit to /sorry (YouTube's feed)"; exit 3
+"${G[@]}" --max-time 20 -D "$d/shead" -o "$d/search" \
+  'https://www.youtube.com/results?search_query=news&sp=EgQIARAB' 2>/dev/null
+if grep -qiE "$SORRY" "$d/shead" 2>/dev/null; then
+  echo "CAPTCHA — Google sends a browser on this exit to /sorry (YouTube's search)"; exit 3
 fi
-id="$(grep -oE '/watch\?v=[A-Za-z0-9_-]{11}"' "$d/feed" 2>/dev/null | head -1 | cut -c10-20)"
+id="$(grep -oE '"url":"/watch\?v=[A-Za-z0-9_-]{11}' "$d/search" 2>/dev/null | head -1 | cut -c17-27)"
 if [ -z "$id" ]; then
-  fc="$(sed -n '1s/^HTTP[^ ]* \([0-9]*\).*/\1/p' "$d/fhead" 2>/dev/null)"
-  echo "inconclusive (the feed answered ${fc:-nothing}, without a video that is not a Short)"; exit 2
+  sc="$(sed -n '1s/^HTTP[^ ]* \([0-9]*\).*/\1/p' "$d/shead" 2>/dev/null)"
+  echo "inconclusive (YouTube's search answered ${sc:-nothing}, without a video)"; exit 2
 fi
 
 "${G[@]}" --max-time 20 -D "$d/whead" -o /dev/null "https://www.youtube.com/watch?v=$id" 2>/dev/null
