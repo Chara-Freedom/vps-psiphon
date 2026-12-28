@@ -76,10 +76,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/ma
 bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh) --region DE
 ```
 
-Требования: root, docker, curl, iproute2 (`ip`), tun-устройство (`/dev/net/tun`) и Linux
+Требования: root, systemd, curl, iproute2 (`ip`), tun-устройство (`/dev/net/tun`) и Linux
 5.7 или новее: клиент работает без прав root и сам привязывает свои подключения к
 внешнему интерфейсу. xray должен работать в сети хоста, как в ноде remnawave. Где чего-то из
 последних трёх нет, `--socks` обходится без них.
+
+Docker установщик ставит сам, если его нет: на Debian, Ubuntu, Fedora и семействе RHEL —
+официальным скриптом Docker (`get.docker.com`), на Arch и openSUSE — пакетом дистрибутива. На любой
+другой системе поставьте его заранее. `uninstall` Docker не удаляет.
 
 **Обновляетесь с версии старше 2.0?** Установщик остановится и спросит, какой путь оставить, —
 см. [Обновление до 2.0](#обновление-до-20).

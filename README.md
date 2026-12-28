@@ -75,10 +75,14 @@ With an explicit exit country:
 bash <(curl -fsSL https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/main/psiphon_install.sh) --region DE
 ```
 
-Requires root, docker, curl, iproute2 (`ip`), a tun device (`/dev/net/tun`) and Linux
+Requires root, systemd, curl, iproute2 (`ip`), a tun device (`/dev/net/tun`) and Linux
 5.7 or newer: the client runs unprivileged and binds its own dials to the public
 interface. xray has to run on the host's network, as a remnawave node does. Where one of the
 last three is missing, `--socks` does without them.
+
+Docker is installed if the host has none: with Docker's own script (`get.docker.com`) on Debian,
+Ubuntu, Fedora and the RHEL family, from the distribution's packages on Arch and openSUSE. On any
+other system install it first. `uninstall` leaves docker in place.
 
 **Updating from a version older than 2.0?** The installer will stop and ask which path to
 keep — see [Updating to 2.0](#updating-to-20).
